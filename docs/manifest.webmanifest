@@ -1,0 +1,19 @@
+{
+  "name": "RoboWar MR",
+  "short_name": "RoboWar MR",
+  "description": "Tabletop Mixed Reality Tactical Robot Combat",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#0d131a",
+  "theme_color": "#0d131a",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

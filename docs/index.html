@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0d131a" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <title>RoboWar MR — Tabletop Mixed Reality Tactics</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0d131a;
+      color: #e6f6ff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #overlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-start;
+      padding: 18px;
+      z-index: 10;
+    }
+    .card {
+      pointer-events: auto;
+      max-width: 500px;
+      background: rgba(10, 18, 28, 0.86);
+      border: 1px solid rgba(56, 217, 255, 0.45);
+      border-radius: 14px;
+      padding: 14px 18px;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 18px;
+      letter-spacing: 0.08em;
+      color: #5ee6ff;
+    }
+    p {
+      margin: 4px 0;
+      font-size: 13px;
+      line-height: 1.45;
+      color: #cce5f2;
+    }
+    .actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    button {
+      pointer-events: auto;
+      border: 1px solid rgba(94, 230, 255, 0.7);
+      background: linear-gradient(180deg, #1b88a8, #0f5670);
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 14px;
+      padding: 10px 18px;
+      border-radius: 10px;
+      cursor: pointer;
+      letter-spacing: 0.04em;
+    }
+    button:hover { filter: brightness(1.15); }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    #xr-status {
+      font-size: 12px;
+      color: #9ed4e8;
+    }
+    #error-box {
+      display: none;
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(140, 25, 25, 0.85);
+      border: 1px solid #ff6b6b;
+      font-size: 12px;
+      white-space: pre-wrap;
+    }
+  </style>
+  <script type="module" crossorigin src="./assets/index-CjYV93Hc.js"></script>
+</head>
+<body>
+  <div id="overlay">
+    <div class="card">
+      <h1>ROBOWAR MR · TABLETOP TACTICS</h1>
+      <p><b>Quest 3S:</b> Tap <b>Enter Mixed Reality</b>. Build your 6-robot squad on the flat 3D tabletop builder (drag miniatures off pads or tap). In battle: open one hand <b>palm-up</b> and <b>pinch</b> the pop-up buttons &amp; 2×3 unit grid; pull robot handles OR use a <b>finger-gun + thumb click</b> at the map to move/shoot! Make <b>two fists</b> (or both grips) to move, rotate, and resize the map.</p>
+      <p><b>Desktop Preview:</b> Click tabletop &amp; left-side pop-up HUD buttons · Drag handles · Right-drag to orbit · Wheel to zoom · Hotkeys: <code>M/F/C/T/O/Z/X/Enter/Space</code>.</p>
+      <div class="actions">
+        <button id="btn-enter-mr">Enter Mixed Reality</button>
+        <span id="xr-status">Checking WebXR support…</span>
+      </div>
+      <div id="error-box"></div>
+    </div>
+  </div>
+  <script>
+    if ('serviceWorker' in navigator && location.protocol === 'https:' && location.port !== '5173') {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      });
+    }
+  </script>
+</body>
+</html>
