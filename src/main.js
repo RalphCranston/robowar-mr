@@ -18,8 +18,8 @@ import { PalmHud } from './mr/palmHud.js';
 // ============================================================================
 // Renderer, Scene, Environment & Desktop Orbit Camera
 // ============================================================================
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
+const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(1);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
@@ -143,6 +143,7 @@ let isReplay = false;
 let hintText = '';
 let pullTelemetry = null;
 let pointToMoveEnabled = false;
+let planSyncDirty = true;
 
 const setupMenu = new SetupMenu(arenaRoot, matchCfg);
 
@@ -353,6 +354,7 @@ function startNewMatch(reseed = true, customClasses = null) {
 
 function enterPlanningForTeam(teamIdx) {
   viewerTeam = teamIdx;
+  planSyncDirty = true;
   matchOverGroup.visible = false;
   world.clearCombatFX();
   phase = 'plan';
@@ -396,6 +398,7 @@ function endState(r) {
 
 function refreshPlan() {
   if (!sim) return;
+  planSyncDirty = true;
   const team = sim.teams[viewerTeam];
   const myUnits = sim.robots.filter(r => r.team === viewerTeam);
   world.setSelected(selectedId);
@@ -463,6 +466,7 @@ function advanceHumanOrExecute() {
     hintText = '';
     pullTelemetry = null;
     phase = 'handoff';
+    planSyncDirty = true;
     updateArenaBanner();
     return;
   }
@@ -525,6 +529,7 @@ function finishExecution() {
   sim.endTurn();
   drainEvents();
   phase = 'review';
+  planSyncDirty = true;
   world.clearCombatFX();
   updateArenaBanner();
 }
@@ -1853,7 +1858,7 @@ btnEnter.addEventListener('click', async () => {
       btnEnter.textContent = 'Enter Mixed Reality';
     });
 
-    try { renderer.xr.setFramebufferScaleFactor(0.75); } catch {}
+    try { renderer.xr.setFramebufferScaleFactor(0.68); } catch {}
     await renderer.xr.setSession(session);
     try { renderer.xr.setFoveation(1.0); } catch {}
     renderer.setClearColor(0x000000, 0);
@@ -1939,8 +1944,14 @@ renderer.setAnimationLoop(() => {
   } else if (sim) {
     if (phase === 'plan') {
       planner.syncHandles(sim, viewerTeam, selectedId, activeGrab?.robotId ?? null, elapsed);
+      if (planSyncDirty) {
+        world.syncAll(0, world.visibleSet, viewerTeam);
+        planSyncDirty = false;
+      }
+    } else if (planSyncDirty) {
+      world.syncAll(0, null);
+      planSyncDirty = false;
     }
-    world.syncAll(dt, phase === 'plan' ? world.visibleSet : null, phase === 'plan' ? viewerTeam : null);
   }
 
   const activeCam = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;

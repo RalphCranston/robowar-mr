@@ -1222,18 +1222,16 @@ function getSharedPropMaterial(origMat, matName, mainColorHex) {
   if (matName.startsWith('PropVertexMat')) {
     const tint = mainColorHex != null ? mainColorHex : 0xffffff;
     if (!_propVertexMats.has(tint)) {
-      _propVertexMats.set(tint, new THREE.MeshStandardMaterial({
+      _propVertexMats.set(tint, new THREE.MeshLambertMaterial({
         vertexColors: true,
         color: tint,
-        roughness: 0.66,
-        metalness: 0.25,
       }));
     }
     return _propVertexMats.get(tint);
   }
   if (matName.startsWith('PropHazard')) {
     if (!_propHazardMat) {
-      _propHazardMat = new THREE.MeshStandardMaterial({ map: hazardTexture(), roughness: 0.58, metalness: 0.25 });
+      _propHazardMat = new THREE.MeshLambertMaterial({ map: hazardTexture() });
     }
     return _propHazardMat;
   }
@@ -1261,8 +1259,8 @@ function instantiatePropGlb(name, rot, mainColorHex = null) {
 
   g.traverse((o) => {
     if (!o.isMesh) return;
-    o.castShadow = true;
-    o.receiveShadow = true;
+    o.castShadow = false;
+    o.receiveShadow = false;
     if (Array.isArray(o.material)) {
       const mapped = o.material.map(mm => getSharedPropMaterial(mm, mm?.name || '', mainColorHex));
       o.material = mapped;
