@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host",
     "build": "vite build",
-    "build:pages": "vite build --outDir docs",
+    "build:pages": "vite build --outDir docs && touch docs/.nojekyll",
     "preview": "vite preview --host"
   },
   "dependencies": {

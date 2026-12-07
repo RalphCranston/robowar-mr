@@ -169,6 +169,11 @@ export class PalmHud {
     this.hoverId = null;
     this.lastMatchSig = '';
 
+    this.unlocked = false;
+    this.handGestures = {
+      left: { pulses: 0, wasClosed: false, windowUntil: 0 },
+      right: { pulses: 0, wasClosed: false, windowUntil: 0 },
+    };
     this.hasAnchor = false;
     this.anchorPos = new THREE.Vector3();
     this.anchorQuat = new THREE.Quaternion();
@@ -679,6 +684,7 @@ export class PalmHud {
   updateAnchor(hands, controllers, activeCam, isBusyGrabbing, dt, isXrPresenting, phase) {
     if (phase === 'setup') {
       this.root.visible = false;
+      this.unlocked = false;
       this.hasAnchor = false;
       this.openHoldTimer = 0;
       return;
@@ -700,6 +706,7 @@ export class PalmHud {
 
     if (isBusyGrabbing) {
       this.root.visible = false;
+      this.unlocked = false;
       this.openHoldTimer = 0;
       return;
     }
@@ -707,6 +714,7 @@ export class PalmHud {
     const cam = activeCam.cameras?.[0] || activeCam;
     const headPos = new THREE.Vector3();
     cam.getWorldPosition(headPos);
+    const now = performance.now();
 
     let activeTarget = null;
     for (const h of hands) {
@@ -730,10 +738,40 @@ export class PalmHud {
       if (side === 'left') normal.negate();
 
       const palmToIdx = idxTip.position.distanceTo(pWrist);
+      const palmToMid = midTip.position.distanceTo(pWrist);
       const palmToRing = ringTip.position.distanceTo(pWrist);
+      const avgReach = (palmToIdx + palmToMid + palmToRing) / 3;
       const isOpenHand = palmToIdx > 0.115 && palmToRing > 0.105;
+      const isClosedHand = avgReach < 0.095;
+      const palmUp = normal.y > 0.38;
 
-      if (normal.y > 0.42 && isOpenHand) {
+      const st = this.handGestures[side] || (this.handGestures[side] = { pulses: 0, wasClosed: false, windowUntil: 0 });
+      if (!this.unlocked) {
+        if (!palmUp) {
+          st.pulses = 0;
+          st.wasClosed = false;
+          continue;
+        }
+        if (st.pulses > 0 && now > st.windowUntil) {
+          st.pulses = 0;
+        }
+        if (isClosedHand) {
+          if (!st.wasClosed) {
+            st.wasClosed = true;
+            if (st.pulses === 0) st.windowUntil = now + 1800;
+          }
+        } else if (isOpenHand && st.wasClosed) {
+          st.wasClosed = false;
+          st.pulses += 1;
+          st.windowUntil = now + 1800;
+          if (st.pulses >= 2) {
+            this.unlocked = true;
+            st.pulses = 0;
+          }
+        }
+      }
+
+      if (this.unlocked && normal.y > 0.40 && isOpenHand) {
         const fingerDir = midTip.position.clone().sub(pWrist);
         if (fingerDir.lengthSq() < 0.0001) fingerDir.set(0, 0, -1);
         fingerDir.normalize();
@@ -750,6 +788,7 @@ export class PalmHud {
           const wp = new THREE.Vector3();
           c.getWorldPosition(wp);
           if (wp.lengthSq() > 0.01) {
+            this.unlocked = true;
             activeTarget = { pos: wp.clone().add(new THREE.Vector3(0, 0.19, -0.04)) };
             break;
           }
@@ -798,6 +837,7 @@ export class PalmHud {
     } else {
       this.root.visible = false;
       this.hasAnchor = false;
+      this.unlocked = false;
     }
   }
 }

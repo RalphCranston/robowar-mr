@@ -160,10 +160,43 @@ function labelTexture(text, color) {
 // ---------------------------------------------------------------------------
 // High-Resolution Theme-Specific Ground Canvas (2048x2048 for 40x40 grid)
 // ---------------------------------------------------------------------------
+let _lavaTex = null;
+function lavaTexture(repeatX = 7, repeatY = 7) {
+  if (!_lavaTex) {
+    const c = document.createElement('canvas'); c.width = c.height = 256;
+    const g = c.getContext('2d');
+    g.fillStyle = '#ff4e00';
+    g.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 24; i++) {
+      const x = (i * 73) % 256, y = (i * 137) % 256, r = 24 + (i % 4) * 14;
+      const gr = g.createRadialGradient(x, y, 2, x, y, r);
+      gr.addColorStop(0, 'rgba(255, 240, 120, 0.95)');
+      gr.addColorStop(0.5, 'rgba(255, 110, 10, 0.65)');
+      gr.addColorStop(1, 'rgba(180, 20, 0, 0)');
+      g.fillStyle = gr;
+      g.fillRect(0, 0, 256, 256);
+    }
+    g.fillStyle = '#240b06';
+    for (let i = 0; i < 42; i++) {
+      const x = (i * 59 + 19) % 256, y = (i * 101 + 23) % 256;
+      const rx = 14 + (i % 5) * 6, ry = 10 + ((i * 3) % 5) * 5;
+      g.beginPath();
+      g.ellipse(x, y, rx, ry, (i * 0.7) % Math.PI, 0, Math.PI * 2);
+      g.fill();
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.colorSpace = THREE.SRGBColorSpace;
+    _lavaTex = t;
+  }
+  _lavaTex.repeat.set(repeatX, repeatY);
+  return _lavaTex;
+}
+
 function createThemeGroundTexture(map) {
-  const S = 2048;
   const W = map.w, H = map.h;
-  const pp = S / W; // 51.2 pixels per tile on 40x40
+  const S = W > 44 ? 1280 : 2048;
+  const pp = S / W; // ~22.9 px/tile on 56x56, 51.2 px/tile on 40x40
   const theme = map.theme || 'suburbs';
   const c = document.createElement('canvas');
   c.width = c.height = S;
@@ -1639,7 +1672,10 @@ export class World {
     for (const v of this.carePackageViews.values()) this.worldRoot.remove(v.group);
     this.carePackageViews.clear();
     this.stormWarningGroup.clear();
+    this._stormWarnMesh = null;
+    this._stormWarnCap = 0;
     this.pitGroup.clear();
+    this._lavaPlane = null;
     this.airStrikeGroup.clear();
     for (const a of this.airplanes) this.worldRoot.remove(a.group);
     this.airplanes = [];
@@ -4378,49 +4414,47 @@ export class World {
 
   updateStormVisuals(isPlanning = false) {
     if (!this.sim || this.sim.mode !== 'storm') {
+      if (this._stormWarnMesh) this._stormWarnMesh.visible = false;
       this.stormWarningGroup.clear();
+      this._stormWarnMesh = null;
+      this._stormWarnCap = 0;
       return;
     }
-    this.stormWarningGroup.clear();
     const map = this.sim.map;
 
+    // 1. Single-Draw-Call InstancedMesh for Storm danger warning tiles
     if (this.sim.stormWarningTiles && (!this.sim.stormCollapsedThisTurn || isPlanning)) {
-      for (const [tx, ty] of this.sim.stormWarningTiles) {
-        if (map.get(tx, ty) === TILE.PIT) continue;
-        const tileMesh = new THREE.Mesh(
-          new THREE.PlaneGeometry(0.96, 0.96),
-          new THREE.MeshBasicMaterial({
-            color: 0xff1e1e,
-            transparent: true,
-            opacity: 0.44,
-            depthWrite: false,
-            side: THREE.DoubleSide,
-          })
-        );
-        tileMesh.rotation.x = -Math.PI / 2;
-        tileMesh.position.set(tx + 0.5, 0.048, ty + 0.5);
-        tileMesh.renderOrder = 3;
-        this.stormWarningGroup.add(tileMesh);
-
-        const edges = new THREE.LineSegments(
-          new THREE.EdgesGeometry(new THREE.PlaneGeometry(0.96, 0.96)),
-          new THREE.LineBasicMaterial({ color: 0xff4444, transparent: true, opacity: 0.85, depthWrite: false })
-        );
-        edges.rotation.x = -Math.PI / 2;
-        edges.position.set(tx + 0.5, 0.052, ty + 0.5);
-        edges.renderOrder = 3;
-        this.stormWarningGroup.add(edges);
+      const warnTiles = this.sim.stormWarningTiles.filter(([tx, ty]) => map.get(tx, ty) !== TILE.PIT);
+      if (!this._stormWarnMesh || this._stormWarnCap < warnTiles.length) {
+        this.stormWarningGroup.clear();
+        const cap = Math.max(warnTiles.length, map.w * map.h);
+        const geo = new THREE.PlaneGeometry(0.92, 0.92);
+        geo.rotateX(-Math.PI / 2);
+        const mat = new THREE.MeshBasicMaterial({
+          color: 0xff2222,
+          transparent: true,
+          opacity: 0.44,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+        this._stormWarnMesh = new THREE.InstancedMesh(geo, mat, cap);
+        this._stormWarnMesh.frustumCulled = false;
+        this._stormWarnMesh.renderOrder = 3;
+        this._stormWarnCap = cap;
+        this.stormWarningGroup.add(this._stormWarnMesh);
       }
-    }
-
-    if (!this._spikeWallMat) {
-      this._spikeWallMat = new THREE.MeshStandardMaterial({ color: 0x16141a, roughness: 0.92, metalness: 0.15 });
-      this._spikeShaftMat = new THREE.MeshStandardMaterial({ color: 0x737d8c, roughness: 0.35, metalness: 0.82 });
-      this._spikeTipMat = new THREE.MeshStandardMaterial({ color: 0xc83228, emissive: 0x440804, roughness: 0.3, metalness: 0.7 });
-      this._spikeGeo = new THREE.ConeGeometry(0.105, 0.92, 6);
-      this._spikeGeo.userData.shared = true;
-      this._spikeTipGeo = new THREE.ConeGeometry(0.055, 0.32, 6);
-      this._spikeTipGeo.userData.shared = true;
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < warnTiles.length; i++) {
+        const [tx, ty] = warnTiles[i];
+        dummy.position.set(tx + 0.5, 0.048, ty + 0.5);
+        dummy.updateMatrix();
+        this._stormWarnMesh.setMatrixAt(i, dummy.matrix);
+      }
+      this._stormWarnMesh.count = warnTiles.length;
+      this._stormWarnMesh.instanceMatrix.needsUpdate = true;
+      this._stormWarnMesh.visible = warnTiles.length > 0;
+    } else if (this._stormWarnMesh) {
+      this._stormWarnMesh.visible = false;
     }
 
     let groundUpdated = false;
@@ -4429,14 +4463,14 @@ export class World {
         if (map.get(x, y) === TILE.PIT && !this.pitTiles.has(x + ',' + y)) {
           this.pitTiles.add(x + ',' + y);
 
-          // 1. Cut transparent hole in ground canvas so the recessed Pit of Spikes is visible below y = 0
+          // 1. Cut transparent hole in ground canvas to reveal recessed glowing lava abyss below
           if (this.groundCtx && this.groundPp) {
             const pp = this.groundPp;
             this.groundCtx.clearRect(x * pp, y * pp, pp + 0.8, pp + 0.8);
             groundUpdated = true;
           }
 
-          // 2. Remove any map structures (houses, trees, towers, walls, base pads, portals) overlapping (x, y)
+          // 2. Remove any map structures overlapping collapsed tile (x, y)
           for (let i = this.mapGroup.children.length - 1; i >= 0; i--) {
             const child = this.mapGroup.children[i];
             const r = child.userData?.tileRect;
@@ -4452,41 +4486,24 @@ export class World {
             this.crateViews.delete(x + ',' + y);
           }
 
-          // Remove any sakura or flare emitters on collapsed tiles
           this.sakuraEmitters = this.sakuraEmitters.filter(s => Math.floor(s.x) !== x || Math.floor(s.y) !== y);
           this.flareEmitters = this.flareEmitters.filter(f => Math.floor(f.x) !== x || Math.floor(f.y) !== y);
-
-          // 3. Build recessed Pit of Spikes underneath (x, y)
-          const cellGroup = new THREE.Group();
-          cellGroup.position.set(x + 0.5, 0, y + 0.5);
-
-          // Recessed dark chasm floor & walls
-          const pitFloor = new THREE.Mesh(
-            new THREE.BoxGeometry(1.02, 0.5, 1.02),
-            this._spikeWallMat
-          );
-          pitFloor.position.y = -1.20;
-          cellGroup.add(pitFloor);
-
-          // 2x2 array of lethal upward-pointing steel spikes with blood-red tips
-          for (const sx of [-0.24, 0.24]) {
-            for (const sz of [-0.24, 0.24]) {
-              const spike = new THREE.Mesh(this._spikeGeo, this._spikeShaftMat);
-              spike.position.set(sx, -0.50, sz);
-              spike.castShadow = true;
-              spike.receiveShadow = true;
-              cellGroup.add(spike);
-
-              const tip = new THREE.Mesh(this._spikeTipGeo, this._spikeTipMat);
-              tip.position.set(sx, -0.18, sz);
-              cellGroup.add(tip);
-            }
-          }
-
-          this.pitGroup.add(cellGroup);
         }
       }
     }
+
+    // 3. Single shared glowing molten lava plane beneath all collapsed Storm tiles (1 draw call total!)
+    if (this.pitTiles.size > 0 && !this._lavaPlane) {
+      const lavaGeo = new THREE.PlaneGeometry(map.w, map.h);
+      lavaGeo.rotateX(-Math.PI / 2);
+      const lavaMat = new THREE.MeshBasicMaterial({
+        map: lavaTexture(Math.max(4, map.w / 6), Math.max(4, map.h / 6)),
+      });
+      this._lavaPlane = new THREE.Mesh(lavaGeo, lavaMat);
+      this._lavaPlane.position.set(map.w * 0.5, -0.52, map.h * 0.5);
+      this.pitGroup.add(this._lavaPlane);
+    }
+
     if (groundUpdated && this.groundTex) {
       this.groundTex.needsUpdate = true;
     }

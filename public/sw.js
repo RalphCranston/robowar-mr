@@ -1,4 +1,4 @@
-const CACHE = 'robowar-mr-v1';
+const CACHE = 'robowar-mr-v2';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {
