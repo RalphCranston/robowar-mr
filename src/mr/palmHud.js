@@ -167,7 +167,7 @@ export class PalmHud {
     scene.add(this.pillGroup);
     this.openMenuBtn = createKeycap3D({
       id: 'open_menu',
-      w: 0.118,
+      w: 0.106,
       h: 0.048,
       depth: 0.013,
       label: 'MENU',
@@ -176,6 +176,37 @@ export class PalmHud {
     });
     this.openMenuBtn.group.position.set(0, 0, 0.004);
     this.pillGroup.add(this.openMenuBtn.group);
+
+    this.pillReplayBtn = createKeycap3D({
+      id: 'pill_replay',
+      w: 0.092,
+      h: 0.048,
+      depth: 0.013,
+      label: 'REPLAY',
+      sub: 'BATTLE',
+      accent: '#ffb74d',
+    });
+    this.pillReplayBtn.group.position.set(-0.104, 0, 0.004);
+    this.pillReplayBtn.visible = false;
+    this.pillReplayBtn.group.visible = false;
+    this.pillGroup.add(this.pillReplayBtn.group);
+
+    this.pillNextBtn = createKeycap3D({
+      id: 'pill_next',
+      w: 0.096,
+      h: 0.048,
+      depth: 0.013,
+      label: 'NEXT ▸',
+      sub: 'NEXT TURN',
+      accent: '#28d17c',
+    });
+    this.pillNextBtn.group.position.set(0.106, 0, 0.004);
+    this.pillNextBtn.visible = false;
+    this.pillNextBtn.group.visible = false;
+    this.pillGroup.add(this.pillNextBtn.group);
+
+    this.pillButtons = [this.openMenuBtn, this.pillReplayBtn, this.pillNextBtn];
+    this.lastPillPushAt = 0;
 
     this.buttons = [];
     this.btnMap = new Map();
@@ -377,9 +408,11 @@ export class PalmHud {
   }
 
   triggerPress(id) {
-    if (id === 'open_menu') {
-      this.openMenuBtn.pressAnim = 1;
-      return;
+    for (const pb of this.pillButtons) {
+      if (pb.id === id) {
+        pb.pressAnim = 1;
+        return;
+      }
     }
     const btn = this.btnMap.get(id);
     if (btn) btn.pressAnim = 1;
@@ -394,20 +427,22 @@ export class PalmHud {
       const hoverLift = btn.hovered && !btn.disabled ? 0.0028 : 0;
       btn.capMesh.position.z = btn.depth * 0.62 - pressDepth + hoverLift;
     }
-    if (this.openMenuBtn) {
-      if (this.openMenuBtn.pressAnim > 0) {
-        this.openMenuBtn.pressAnim = Math.max(0, this.openMenuBtn.pressAnim - dt * 6.5);
+    for (const pb of this.pillButtons) {
+      if (pb.pressAnim > 0) {
+        pb.pressAnim = Math.max(0, pb.pressAnim - dt * 6.5);
       }
-      const pressDepth = this.openMenuBtn.pressAnim * 0.0075;
-      const hoverLift = this.openMenuBtn.hovered ? 0.0028 : 0;
-      this.openMenuBtn.capMesh.position.z = this.openMenuBtn.depth * 0.62 - pressDepth + hoverLift;
+      const pressDepth = pb.pressAnim * 0.0075;
+      const hoverLift = pb.hovered && !pb.disabled ? 0.0028 : 0;
+      pb.capMesh.position.z = pb.depth * 0.62 - pressDepth + hoverLift;
     }
   }
 
   hitTestRay(raycaster) {
     const targets = [];
     if (this.pillGroup.visible) {
-      targets.push(this.openMenuBtn.capMesh);
+      for (const pb of this.pillButtons) {
+        if (pb.visible && !pb.disabled) targets.push(pb.capMesh);
+      }
     }
     if (this.root.visible) {
       for (const btn of this.buttons) {
@@ -429,15 +464,24 @@ export class PalmHud {
     if (!worldPoint) return null;
     if (this.pillGroup.visible) {
       this.pillGroup.updateMatrixWorld(true);
-      _tmpLocal.copy(worldPoint);
-      this.openMenuBtn.group.worldToLocal(_tmpLocal);
-      if (
-        Math.abs(_tmpLocal.z) <= 0.062 &&
-        Math.abs(_tmpLocal.x) <= this.openMenuBtn.w * 0.62 &&
-        Math.abs(_tmpLocal.y) <= this.openMenuBtn.h * 0.72
-      ) {
-        return 'open_menu';
+      let bestPill = null;
+      let bestPillD = Infinity;
+      for (const pb of this.pillButtons) {
+        if (!pb.visible || pb.disabled) continue;
+        _tmpLocal.copy(worldPoint);
+        pb.group.worldToLocal(_tmpLocal);
+        if (Math.abs(_tmpLocal.z) > 0.062) continue;
+        const dx = Math.abs(_tmpLocal.x);
+        const dy = Math.abs(_tmpLocal.y);
+        if (dx <= pb.w * 0.60 && dy <= pb.h * 0.72) {
+          const d = dx + dy * 1.3 + Math.abs(_tmpLocal.z) * 0.5;
+          if (d < bestPillD) {
+            bestPillD = d;
+            bestPill = pb.id;
+          }
+        }
       }
+      if (bestPill) return bestPill;
     }
     if (!this.root.visible) return null;
     this.root.updateMatrixWorld(true);
@@ -465,9 +509,9 @@ export class PalmHud {
   setHoverId(id) {
     if (this.hoverId === id) return;
     this.hoverId = id;
-    if (this.openMenuBtn) {
-      this.openMenuBtn.hovered = id === 'open_menu';
-      paintKeycap(this.openMenuBtn);
+    for (const pb of this.pillButtons) {
+      pb.hovered = id === pb.id;
+      paintKeycap(pb);
     }
     for (const btn of this.buttons) {
       if (!btn.visible) continue;
@@ -477,10 +521,10 @@ export class PalmHud {
   }
 
   updateState({ phase, sim, viewerTeam, selectedId, tool, execPaused, execSpeed, pullTelemetry = null, hintText = '', perfText = '', matchCfg = null, musicEnabled = true, pointToMoveEnabled = false }) {
-    if (!sim || phase === 'setup') {
-      this.root.visible = false;
-      this.page = 'main';
-      return;
+    if (this.pillNextBtn) {
+      this.pillNextBtn.label = sim.over ? 'REMATCH ▸' : 'NEXT ▸';
+      this.pillNextBtn.sub = sim.over ? 'PLAY AGAIN' : 'NEXT TURN';
+      paintKeycap(this.pillNextBtn);
     }
 
     const r = selectedId ? sim.entity(selectedId) : null;
@@ -871,8 +915,14 @@ export class PalmHud {
       }
     }
 
-    // Handle 'MENU' pill hovering above the palm-up hand + other-hand physical push check
-    let pushedOpen = false;
+    // Handle 'MENU' + battle pill buttons hovering above the palm-up hand + other-hand physical push check
+    const showBattlePills = phase === 'exec' || phase === 'review';
+    this.pillReplayBtn.visible = showBattlePills;
+    this.pillReplayBtn.group.visible = showBattlePills;
+    this.pillNextBtn.visible = showBattlePills;
+    this.pillNextBtn.group.visible = showBattlePills;
+
+    let pushedPillAction = null;
     if (this.menuMode === 'pill') {
       let otherNearPill = false;
       if (this.hasPillAnchor) {
@@ -881,41 +931,50 @@ export class PalmHud {
           if (side === this.pillHandSide) continue;
           const idxTip = h?.joints?.['index-finger-tip'];
           if (!idxTip) continue;
-          if (idxTip.position.distanceTo(this.pillPos) < 0.14) {
+          if (idxTip.position.distanceTo(this.pillPos) < 0.22) {
             otherNearPill = true;
           }
           if (this.pillGroup.visible) {
             this.pillGroup.updateMatrixWorld(true);
-            _tmpLocal.copy(idxTip.position);
-            this.openMenuBtn.group.worldToLocal(_tmpLocal);
-            const nearBtn =
-              Math.abs(_tmpLocal.x) <= this.openMenuBtn.w * 0.72 &&
-              Math.abs(_tmpLocal.y) <= this.openMenuBtn.h * 0.85 &&
-              _tmpLocal.z >= -0.03 &&
-              _tmpLocal.z <= 0.075;
-            if (nearBtn) {
-              this.openMenuBtn.hovered = true;
-              paintKeycap(this.openMenuBtn);
-            }
-            const pushedBtn =
-              now - this.pillShownAt > 200 &&
-              Math.abs(_tmpLocal.x) <= this.openMenuBtn.w * 0.62 &&
-              Math.abs(_tmpLocal.y) <= this.openMenuBtn.h * 0.75 &&
-              _tmpLocal.z >= -0.025 &&
-              _tmpLocal.z <= 0.044;
-            if (pushedBtn) {
-              this.openFullMenu();
-              if (pillTarget) {
-                openTarget = { pos: pillTarget.pos.clone().add(new THREE.Vector3(0, 0.04, 0)) };
+            for (const pb of this.pillButtons) {
+              if (!pb.visible || pb.disabled) continue;
+              _tmpLocal.copy(idxTip.position);
+              pb.group.worldToLocal(_tmpLocal);
+              const nearBtn =
+                Math.abs(_tmpLocal.x) <= pb.w * 0.72 &&
+                Math.abs(_tmpLocal.y) <= pb.h * 0.85 &&
+                _tmpLocal.z >= -0.03 &&
+                _tmpLocal.z <= 0.075;
+              if (nearBtn !== pb.hovered) {
+                pb.hovered = nearBtn;
+                paintKeycap(pb);
               }
-              pushedOpen = true;
-              break;
+              const pushedBtn =
+                now - this.pillShownAt > 200 &&
+                now - this.lastPillPushAt > 420 &&
+                Math.abs(_tmpLocal.x) <= pb.w * 0.62 &&
+                Math.abs(_tmpLocal.y) <= pb.h * 0.75 &&
+                _tmpLocal.z >= -0.025 &&
+                _tmpLocal.z <= 0.044;
+              if (pushedBtn) {
+                this.lastPillPushAt = now;
+                pb.pressAnim = 1;
+                if (pb.id === 'open_menu') {
+                  this.openFullMenu();
+                  if (pillTarget) {
+                    openTarget = { pos: pillTarget.pos.clone().add(new THREE.Vector3(0, 0.04, 0)) };
+                  }
+                }
+                pushedPillAction = pb.id;
+                break;
+              }
             }
+            if (pushedPillAction) break;
           }
         }
       }
 
-      if (!pushedOpen) {
+      if (pushedPillAction !== 'open_menu') {
         if (pillTarget) {
           this.pillHoldTimer = otherNearPill ? 0.65 : 0.38;
           const dummy = new THREE.Object3D();
@@ -1003,6 +1062,6 @@ export class PalmHud {
         this.pillHandSide = null;
       }
     }
-    return pushedOpen ? 'open_menu' : null;
+    return pushedPillAction;
   }
 }

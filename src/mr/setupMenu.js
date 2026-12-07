@@ -129,7 +129,7 @@ export class SetupMenu {
     this.root.position.y = 0.15;
     arenaRoot.add(this.root);
 
-    this.tab = 'squad'; // 'squad' | 'opponents' | 'settings'
+    this.tab = 'squad'; // 'squad' | 'opponents' | 'settings' | 'multi'
     this.roster = ['scout', 'gunner', 'sniper', 'grenadier', 'scout'];
     this.buttons = [];
     this.btnMap = new Map();
@@ -139,19 +139,37 @@ export class SetupMenu {
     this.hoverBtnId = null;
     this.dragState = null;
     this.lastHeaderSig = '';
+    this.lastMpSig = '';
+    this.joinCodeInput = '';
+    this.netState = {
+      role: 'offline',
+      state: 'idle',
+      roomCode: '',
+      localTeam: 0,
+      statusText: 'OFFLINE (SOLO / PASS & PLAY)',
+      connected: false,
+      remoteRoster: ['scout', 'gunner', 'sniper', 'grenadier', 'scout'],
+    };
 
     this.squadGroup = new THREE.Group();
     this.opponentsGroup = new THREE.Group();
     this.settingsGroup = new THREE.Group();
+    this.multiplayerGroup = new THREE.Group();
     this.root.add(this.squadGroup);
     this.root.add(this.opponentsGroup);
     this.root.add(this.settingsGroup);
+    this.root.add(this.multiplayerGroup);
 
     this._buildBoard();
   }
 
+  setNetState(netState) {
+    if (netState) this.netState = { ...this.netState, ...netState };
+    this.syncUI();
+  }
+
   setTab(tab) {
-    this.tab = (tab === 'settings' || tab === 'opponents') ? tab : 'squad';
+    this.tab = (tab === 'settings' || tab === 'opponents' || tab === 'multi') ? tab : 'squad';
     this.hoverBtnId = null;
     this.syncUI();
   }
@@ -267,10 +285,11 @@ export class SetupMenu {
     headerMesh.position.set(0, 0.014, -0.175);
     this.root.add(headerMesh);
 
-    // 3-Tab Switcher (z = -0.118)
-    this._addBtn({ id: 'setup_tab_squad', w: 0.172, h: 0.036, label: 'SQUAD', accent: '#35d0ff', texW: 220, texH: 96 }, -0.180, -0.118, this.root);
-    this._addBtn({ id: 'setup_tab_opponents', w: 0.172, h: 0.036, label: 'OPPONENTS', accent: '#ff5252', texW: 240, texH: 96 }, 0.000, -0.118, this.root);
-    this._addBtn({ id: 'setup_tab_settings', w: 0.172, h: 0.036, label: 'MATCH', accent: '#ffb74d', texW: 220, texH: 96 }, 0.180, -0.118, this.root);
+    // 4-Tab Switcher (z = -0.118)
+    this._addBtn({ id: 'setup_tab_squad', w: 0.128, h: 0.036, label: 'SQUAD', accent: '#35d0ff', texW: 200, texH: 96 }, -0.204, -0.118, this.root);
+    this._addBtn({ id: 'setup_tab_opponents', w: 0.128, h: 0.036, label: 'FOES (1)', accent: '#ff5252', texW: 210, texH: 96 }, -0.068, -0.118, this.root);
+    this._addBtn({ id: 'setup_tab_settings', w: 0.128, h: 0.036, label: 'MATCH', accent: '#ffb74d', texW: 200, texH: 96 }, 0.068, -0.118, this.root);
+    this._addBtn({ id: 'setup_tab_multi', w: 0.128, h: 0.036, label: '2P WIFI', accent: '#28d17c', texW: 200, texH: 96 }, 0.204, -0.118, this.root);
 
     // --- TAB 1: SQUAD BUILDER ---
     const padXs = [-0.216, -0.108, 0.0, 0.108, 0.216];
@@ -413,31 +432,42 @@ export class SetupMenu {
         new THREE.MeshBasicMaterial({ map: bTex, transparent: true })
       );
       badgeMesh.rotation.x = -Math.PI / 2;
-      badgeMesh.position.set(-0.214, 0.015, rz);
+      badgeMesh.position.set(-0.222, 0.015, rz);
       this.opponentsGroup.add(badgeMesh);
       this.oppBadges.push({ idx, colorIdx: oppColorIndices[idx], canvas: badgeCanvas, ctx: bCtx, tex: bTex, lastSig: '' });
 
       this._addBtn({
         id: `setup_opp_ctrl_${idx}`,
-        w: 0.112,
+        w: 0.086,
         h: 0.038,
         label: 'CPU',
         sub: 'CONTROL',
         accent: '#35d0ff',
-        texW: 180,
+        texW: 168,
         texH: 96,
-      }, -0.104, rz, this.opponentsGroup);
+      }, -0.128, rz, this.opponentsGroup);
+
+      this._addBtn({
+        id: `setup_opp_ai_${idx}`,
+        w: 0.064,
+        h: 0.038,
+        label: 'AI',
+        sub: 'OFF',
+        accent: '#546e7a',
+        texW: 140,
+        texH: 96,
+      }, -0.048, rz, this.opponentsGroup);
 
       this._addBtn({
         id: `setup_opp_diff_${idx}`,
-        w: 0.126,
+        w: 0.094,
         h: 0.038,
         label: 'NORMAL',
         sub: 'SKILL',
         accent: '#ffb74d',
-        texW: 200,
+        texW: 180,
         texH: 96,
-      }, 0.022, rz, this.opponentsGroup);
+      }, 0.036, rz, this.opponentsGroup);
 
       this._addBtn({
         id: `setup_opp_style_${idx}`,
@@ -448,7 +478,7 @@ export class SetupMenu {
         accent: '#4fc3ff',
         texW: 220,
         texH: 96,
-      }, 0.168, rz, this.opponentsGroup);
+      }, 0.166, rz, this.opponentsGroup);
     }
 
     // --- TAB 3: MATCH SETTINGS ---
@@ -483,7 +513,43 @@ export class SetupMenu {
     this._addBtn({ id: 'setup_size', w: 0.176, h: 0.046, label: 'MAP 40×40', sub: 'TOGGLE SIZE', accent: '#64b5f6' }, -0.145, 0.098, this.settingsGroup);
     this._addBtn({ id: 'setup_turn', w: 0.176, h: 0.046, label: '6s TURN', sub: 'TURN LENGTH', accent: '#ffb74d' }, 0.055, 0.098, this.settingsGroup);
 
-    // Shared DEPLOY button (always accessible at bottom right on both tabs)
+    // --- TAB 4: 2P WIFI MULTIPLAYER ---
+    this.mpCanvas = document.createElement('canvas');
+    this.mpCanvas.width = 900;
+    this.mpCanvas.height = 104;
+    this.mpCtx = this.mpCanvas.getContext('2d');
+    this.mpTex = new THREE.CanvasTexture(this.mpCanvas);
+    this.mpTex.colorSpace = THREE.SRGBColorSpace;
+    this.mpTex.anisotropy = 4;
+    const mpPlaque = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.52, 0.056),
+      new THREE.MeshBasicMaterial({ map: this.mpTex, transparent: true })
+    );
+    mpPlaque.rotation.x = -Math.PI / 2;
+    mpPlaque.position.set(0, 0.015, -0.052);
+    this.multiplayerGroup.add(mpPlaque);
+
+    this._addBtn({ id: 'setup_mp_host', w: 0.168, h: 0.044, label: 'HOST ROOM', sub: 'GET 4-DIGIT CODE', accent: '#28d17c', texW: 256, texH: 104 }, -0.172, 0.018, this.multiplayerGroup);
+    this._addBtn({ id: 'setup_mp_leave', w: 0.168, h: 0.038, label: 'LEAVE ROOM', sub: 'GO OFFLINE', accent: '#ef5350', texW: 256, texH: 96 }, -0.172, 0.074, this.multiplayerGroup);
+
+    const padCols = [0.018, 0.094, 0.170];
+    const padRows = [0.004, 0.040, 0.076, 0.112];
+    const keys = [
+      ['1', '2', '3'],
+      ['4', '5', '6'],
+      ['7', '8', '9'],
+      ['CLR', '0', 'JOIN'],
+    ];
+    for (let r = 0; r < keys.length; r++) {
+      for (let c = 0; c < 3; c++) {
+        const k = keys[r][c];
+        const id = k === 'CLR' ? 'setup_mp_clr' : k === 'JOIN' ? 'setup_mp_join' : `setup_mp_key_${k}`;
+        const accent = k === 'JOIN' ? '#35d0ff' : k === 'CLR' ? '#ffb74d' : '#4fc3ff';
+        this._addBtn({ id, w: 0.068, h: 0.032, label: k, accent, texW: 128, texH: 80 }, padCols[c], padRows[r], this.multiplayerGroup);
+      }
+    }
+
+    // Shared DEPLOY button (always accessible at bottom right on all tabs)
     this._addBtn({ id: 'setup_deploy', w: 0.156, h: 0.052, label: 'DEPLOY ▸', sub: 'START MATCH', accent: '#28d17c', texW: 280, texH: 108 }, 0.186, 0.168, this.root);
 
     this._rebuildSlotModels();
@@ -522,18 +588,28 @@ export class SetupMenu {
     const isSquad = this.tab === 'squad';
     const isOpps = this.tab === 'opponents';
     const isSettings = this.tab === 'settings';
+    const isMulti = this.tab === 'multi';
     const aiCount = this.matchCfg.aiCount || 1;
+    const ns = this.netState || {};
 
     this.squadGroup.visible = isSquad;
     this.opponentsGroup.visible = isOpps;
     this.settingsGroup.visible = isSettings;
+    this.multiplayerGroup.visible = isMulti;
 
     const sqTab = this.btnMap.get('setup_tab_squad');
     const opTab = this.btnMap.get('setup_tab_opponents');
     const stTab = this.btnMap.get('setup_tab_settings');
+    const mpTab = this.btnMap.get('setup_tab_multi');
     if (sqTab) { sqTab.active = isSquad; sqTab.hovered = this.hoverBtnId === sqTab.id; paintKeycap(sqTab); }
     if (opTab) { opTab.active = isOpps; opTab.label = `FOES (${aiCount})`; opTab.hovered = this.hoverBtnId === opTab.id; paintKeycap(opTab); }
     if (stTab) { stTab.active = isSettings; stTab.hovered = this.hoverBtnId === stTab.id; paintKeycap(stTab); }
+    if (mpTab) {
+      mpTab.active = isMulti || ns.connected;
+      mpTab.label = ns.connected ? `2P · ${ns.roomCode}` : '2P WIFI';
+      mpTab.hovered = this.hoverBtnId === mpTab.id;
+      paintKeycap(mpTab);
+    }
 
     const fillBtn = this.btnMap.get('setup_autofill');
     if (fillBtn) {
@@ -559,19 +635,27 @@ export class SetupMenu {
       if (cBtn) {
         cBtn.visible = isOpps;
         cBtn.disabled = !activeSlot;
-        cBtn.label = ctrl.toUpperCase();
-        cBtn.accent = ctrl === 'human' ? '#3ad17a' : ctrl === 'ai' ? '#ff5252' : '#35d0ff';
+        cBtn.label = ctrl === 'human' ? 'HUMAN' : 'CPU';
+        cBtn.accent = ctrl === 'human' ? '#3ad17a' : '#35d0ff';
         cBtn.hovered = this.hoverBtnId === cBtn.id;
         paintKeycap(cBtn);
       }
 
+      const aiBtn = this.btnMap.get(`setup_opp_ai_${idx}`);
+      if (aiBtn) {
+        aiBtn.visible = isOpps;
+        aiBtn.disabled = true;
+        aiBtn.hovered = false;
+        paintKeycap(aiBtn);
+      }
+
       const dBtn = this.btnMap.get(`setup_opp_diff_${idx}`);
       if (dBtn) {
-        const dl = ctrl === 'human' ? 'HOTSEAT' : ctrl === 'ai' ? 'FULL AI' : (opp.difficulty || 'normal').toUpperCase();
+        const dl = ctrl === 'human' ? 'HOTSEAT' : (opp.difficulty || 'normal').toUpperCase();
         dBtn.visible = isOpps;
         dBtn.disabled = !activeSlot || ctrl !== 'cpu';
         dBtn.label = dl;
-        dBtn.accent = ctrl === 'human' ? '#3ad17a' : ctrl === 'ai' ? '#ff5252' : (dl === 'HARD' ? '#ff5252' : dl === 'EASY' ? '#3dd598' : '#ffb74d');
+        dBtn.accent = ctrl === 'human' ? '#3ad17a' : (dl === 'HARD' ? '#ff5252' : dl === 'EASY' ? '#3dd598' : '#ffb74d');
         dBtn.hovered = this.hoverBtnId === dBtn.id;
         paintKeycap(dBtn);
       }
@@ -634,11 +718,82 @@ export class SetupMenu {
       paintKeycap(tnBtn);
     }
 
+    // Sync 2P WiFi Tab
+    const mpBtnIds = ['setup_mp_host', 'setup_mp_leave', 'setup_mp_clr', 'setup_mp_join'];
+    for (let d = 0; d <= 9; d++) mpBtnIds.push(`setup_mp_key_${d}`);
+    for (const id of mpBtnIds) {
+      const b = this.btnMap.get(id);
+      if (!b) continue;
+      b.visible = isMulti;
+      b.hovered = this.hoverBtnId === id;
+      if (id === 'setup_mp_host') {
+        b.active = ns.role === 'host' && (ns.state === 'hosting' || ns.connected);
+        b.disabled = ns.connected && ns.role === 'guest';
+        b.label = ns.role === 'host' && ns.roomCode ? `ROOM ${ns.roomCode}` : 'HOST ROOM';
+      } else if (id === 'setup_mp_leave') {
+        b.disabled = ns.role === 'offline';
+      } else if (id === 'setup_mp_join') {
+        b.disabled = this.joinCodeInput.length !== 4 || ns.connected;
+      } else {
+        b.disabled = ns.connected;
+      }
+      paintKeycap(b);
+    }
+
+    const mpSig = `${isMulti}|${ns.role}|${ns.state}|${ns.roomCode}|${ns.statusText}|${this.joinCodeInput}|${ns.remoteRoster?.length || 0}`;
+    if (mpSig !== this.lastMpSig && this.mpCtx) {
+      this.lastMpSig = mpSig;
+      const ctx = this.mpCtx;
+      const W = this.mpCanvas.width;
+      const H = this.mpCanvas.height;
+      ctx.clearRect(0, 0, W, H);
+      drawRoundedRect(ctx, 2, 2, W - 4, H - 4, 12);
+      ctx.fillStyle = '#0c192c';
+      ctx.fill();
+      ctx.strokeStyle = ns.connected ? '#28d17c' : ns.state === 'error' ? '#ff5252' : '#38b6ff';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 26px Inter, system-ui, sans-serif';
+      ctx.fillStyle = ns.connected ? '#73f5b2' : ns.state === 'error' ? '#ff8a80' : '#ffffff';
+      ctx.fillText(ns.statusText || 'OFFLINE', 22, 34);
+
+      ctx.font = '700 20px Inter, system-ui, sans-serif';
+      ctx.fillStyle = '#92c7f9';
+      const subText = ns.connected
+        ? (ns.role === 'host'
+          ? `P2 SQUAD: ${ns.remoteRoster?.length || 5} BOTS · PICK SETTINGS & START`
+          : 'CONNECTED · BUILD YOUR SQUAD & WAIT FOR HOST TO START')
+        : 'BOTH HEADSETS ON WIFI: ONE TAPS HOST ROOM, OTHER ENTERS 4-DIGIT CODE';
+      ctx.fillText(subText, 22, 74);
+
+      const padded = (this.joinCodeInput + '____').slice(0, 4).split('').join(' ');
+      ctx.textAlign = 'right';
+      ctx.font = '900 28px monospace';
+      ctx.fillStyle = ns.role === 'host' && ns.roomCode ? '#73f5b2' : '#ffd166';
+      const rightStr = ns.role === 'host' && ns.roomCode ? `CODE: ${ns.roomCode}` : `JOIN: ${padded}`;
+      ctx.fillText(rightStr, W - 22, 38);
+      this.mpTex.needsUpdate = true;
+    }
+
     const depBtn = this.btnMap.get('setup_deploy');
     if (depBtn) {
       depBtn.visible = true;
-      depBtn.disabled = this.roster.length === 0;
-      depBtn.sub = this.roster.length ? `${this.roster.length}v${aiCount} TEAM${aiCount > 1 ? 'S' : ''}` : 'ADD A ROBOT';
+      if (ns.connected && ns.role === 'guest') {
+        depBtn.disabled = true;
+        depBtn.label = 'WAIT HOST';
+        depBtn.sub = 'SQUAD SYNCED';
+      } else if (ns.connected && ns.role === 'host') {
+        depBtn.disabled = this.roster.length === 0;
+        depBtn.label = 'START 2P ▸';
+        depBtn.sub = `${this.roster.length}v${ns.remoteRoster?.length || 5} WIFI`;
+      } else {
+        depBtn.disabled = this.roster.length === 0;
+        depBtn.label = 'DEPLOY ▸';
+        depBtn.sub = this.roster.length ? `${this.roster.length}v${aiCount} TEAM${aiCount > 1 ? 'S' : ''}` : 'ADD A ROBOT';
+      }
       depBtn.hovered = this.hoverBtnId === depBtn.id;
       paintKeycap(depBtn);
     }

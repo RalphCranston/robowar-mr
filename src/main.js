@@ -14,6 +14,7 @@ import { preloadRobotModels } from './core/models.js';
 import { HandlePlanner } from './mr/handlePlanner.js';
 import { SetupMenu } from './mr/setupMenu.js';
 import { PalmHud } from './mr/palmHud.js';
+import { NetplayManager } from './mr/netplay.js';
 
 // ============================================================================
 // Renderer, Scene, Environment & Desktop Orbit Camera
@@ -100,7 +101,7 @@ window.addEventListener('keydown', unlockAudio);
 const THEME_CYCLE = ['suburbs', 'japan', 'oilrig'];
 const MODE_CYCLE = ['survival', 'storm', 'ctf', 'hostage', 'treasure'];
 const DIFF_CYCLE = ['easy', 'normal', 'hard'];
-const CTRL_CYCLE = ['cpu', 'ai', 'human'];
+const CTRL_CYCLE = ['cpu', 'human'];
 const STYLE_CYCLE = ['balanced', 'rush', 'sniper', 'siege', 'random'];
 
 const STYLE_ROSTERS = {
@@ -139,13 +140,92 @@ let execSpeed = 1;
 let execPaused = false;
 let execAcc = 0;
 let preExecSnap = null;
+let prePlanSnap = null;
 let isReplay = false;
 let hintText = '';
 let pullTelemetry = null;
 let pointToMoveEnabled = false;
 let planSyncDirty = true;
 
+let localTurnDeploys = [];
+const netPendingTurns = new Map();
+const netReadyNext = new Map();
+
 const setupMenu = new SetupMenu(arenaRoot, matchCfg);
+
+function syncGuestSquadIfNeeded() {
+  if (netplay.isConnected() && netplay.role === 'guest') {
+    netplay.send({ type: 'guest_squad', roster: [...setupMenu.roster] });
+  }
+}
+
+function handleNetMessage(msg) {
+  if (!msg || typeof msg !== 'object') return;
+  switch (msg.type) {
+    case 'guest_squad':
+      setupMenu.setNetState(netplay.getSnapshot());
+      break;
+    case 'match_start':
+      if (netplay.role === 'guest') {
+        initNetMatchFromPayload(msg);
+      }
+      break;
+    case 'turn_orders': {
+      if (!sim || typeof msg.turn !== 'number') break;
+      const pkt = netPendingTurns.get(msg.turn) || [null, null];
+      pkt[msg.team] = msg;
+      netPendingTurns.set(msg.turn, pkt);
+      if (msg.turn === sim.turn) {
+        if (!tryLaunchNetTurn() && phase === 'plan') {
+          hintText = 'P2 ORDERS RECEIVED · READY WHEN YOU ARE!';
+        }
+      }
+      break;
+    }
+    case 'next_turn': {
+      if (!sim || typeof msg.turn !== 'number') break;
+      const ready = netReadyNext.get(msg.turn) || { 0: false, 1: false };
+      ready[msg.team] = true;
+      netReadyNext.set(msg.turn, ready);
+      if (msg.turn === sim.turn && ready[0] && ready[1]) {
+        netReadyNext.delete(msg.turn);
+        beginPlanning();
+      } else if (phase === 'review') {
+        hintText = 'P2 READY FOR NEXT TURN';
+      }
+      break;
+    }
+    case 'rematch_request':
+      if (netplay.isConnected() && netplay.role === 'host' && sim?.over) {
+        startNewNetMatch(true);
+      } else {
+        hintText = 'P2 WANTS A REMATCH';
+      }
+      break;
+    case 'return_setup':
+      openSetupMenu(true);
+      break;
+    case 'peer_disconnected':
+      hintText = 'OPPONENT DISCONNECTED';
+      if (phase === 'waiting' || phase === 'waiting_next') {
+        openSetupMenu(true);
+      } else {
+        updateArenaBanner();
+      }
+      break;
+  }
+}
+
+const netplay = new NetplayManager({
+  onStateChange: (ns) => {
+    setupMenu.setNetState(ns);
+    if (ns.connected && ns.role === 'guest') {
+      syncGuestSquadIfNeeded();
+    }
+  },
+  onMessage: handleNetMessage,
+});
+setupMenu.setNetState(netplay.getSnapshot());
 
 // Floating 3D Match-Over Result Banner (shown above arena when sim.over is true)
 const matchOverGroup = new THREE.Group();
@@ -175,10 +255,12 @@ function updateArenaBanner() {
     matchOverGroup.visible = false;
     return;
   }
-  if (phase === 'handoff') {
+  if (phase === 'handoff' || phase === 'waiting' || phase === 'waiting_next') {
     matchOverGroup.visible = true;
+    const isWaitOrders = phase === 'waiting';
+    const isWaitNext = phase === 'waiting_next';
     const t = sim.teams[viewerTeam];
-    const accent = t?.css || '#58d5ff';
+    const accent = isWaitOrders || isWaitNext ? '#35d0ff' : (t?.css || '#58d5ff');
     moFrame.material.color.set(accent);
 
     moCtx.clearRect(0, 0, 768, 240);
@@ -192,15 +274,28 @@ function updateArenaBanner() {
     moCtx.textBaseline = 'middle';
     moCtx.font = '900 48px Inter, system-ui, sans-serif';
     moCtx.fillStyle = accent;
-    moCtx.fillText(`PASS HEADSET TO ${t?.name?.toUpperCase() || 'PLAYER'}`, 384, 72);
+    const headline = isWaitOrders
+      ? 'ORDERS LOCKED'
+      : isWaitNext
+        ? 'READY FOR NEXT TURN'
+        : `PASS HEADSET TO ${t?.name?.toUpperCase() || 'PLAYER'}`;
+    moCtx.fillText(headline, 384, 72);
 
     moCtx.font = '800 30px Inter, system-ui, sans-serif';
     moCtx.fillStyle = '#e8f4ff';
-    moCtx.fillText(`TURN ${sim.turn} · PREVIOUS ORDERS HIDDEN`, 384, 142);
+    const subline = isWaitOrders
+      ? `TURN ${sim.turn} · WAITING FOR P2 ORDERS...`
+      : isWaitNext
+        ? 'WAITING FOR P2 TO PRESS NEXT...'
+        : `TURN ${sim.turn} · PREVIOUS ORDERS HIDDEN`;
+    moCtx.fillText(subline, 384, 142);
 
     moCtx.font = '700 24px Inter, system-ui, sans-serif';
     moCtx.fillStyle = '#73f5b2';
-    moCtx.fillText('OPEN PALM MENU & TAP START TURN ▸', 384, 198);
+    const footline = isWaitOrders || isWaitNext
+      ? `ROOM ${netplay.roomCode || 'WIFI'} · BOTH HEADSETS SYNC AUTOMATICALLY`
+      : 'OPEN PALM MENU & TAP START TURN ▸';
+    moCtx.fillText(footline, 384, 198);
     moTex.needsUpdate = true;
     return;
   }
@@ -266,7 +361,10 @@ function makeOpponentRoster(style, prefixIdx) {
   }));
 }
 
-function openSetupMenu() {
+function openSetupMenu(fromRemote = false) {
+  if (!fromRemote && netplay.isConnected()) {
+    netplay.send({ type: 'return_setup' });
+  }
   planner.cancelPull();
   planner.setVisible(false);
   world.clearCombatFX();
@@ -352,6 +450,93 @@ function startNewMatch(reseed = true, customClasses = null) {
   }
 }
 
+function startNewNetMatch(reseed = true) {
+  if (!netplay.isConnected() || netplay.role !== 'host') return;
+  if (reseed) matchCfg.seed = Math.floor(Math.random() * 1e6);
+  const team0Roster = [...setupMenu.roster];
+  const team1Roster = netplay.remoteRoster?.length ? [...netplay.remoteRoster] : ['scout', 'gunner', 'sniper', 'grenadier', 'scout'];
+  const oppColorIdx = matchCfg.opponents[0]?.colorIdx ?? 0;
+  const payload = {
+    type: 'match_start',
+    matchCfg: {
+      theme: matchCfg.theme,
+      mode: matchCfg.mode,
+      mapSize: matchCfg.mapSize,
+      turnTime: matchCfg.turnTime,
+      turnLimit: matchCfg.turnLimit,
+      capLimit: matchCfg.capLimit,
+      friendlyFire: matchCfg.friendlyFire,
+      carePackages: matchCfg.carePackages,
+      seed: matchCfg.seed,
+    },
+    team0Roster,
+    team1Roster,
+    oppColorIdx,
+  };
+  netplay.send(payload);
+  initNetMatchFromPayload(payload);
+}
+
+function initNetMatchFromPayload(payload) {
+  const wasSetup = phase === 'setup';
+  Object.assign(matchCfg, payload.matchCfg || {});
+  const tc0 = TEAM_COLORS[1];
+  const tc1 = TEAM_COLORS[payload.oppColorIdx ?? 0] || TEAM_COLORS[0];
+  const toRoster = (list, teamNum) => list.map((cls, i) => ({
+    cls,
+    name: ROBOT_NAMES[((teamNum * 7) + i) % ROBOT_NAMES.length],
+  }));
+
+  const teams = [
+    {
+      name: `${tc0.name} (P1)`,
+      color: tc0.hex,
+      css: tc0.css,
+      control: 'human',
+      difficulty: 'normal',
+      robots: toRoster(payload.team0Roster || setupMenu.roster, 0),
+    },
+    {
+      name: `${tc1.name} (P2)`,
+      color: tc1.hex,
+      css: tc1.css,
+      control: 'human',
+      difficulty: 'normal',
+      robots: toRoster(payload.team1Roster || ['scout', 'gunner', 'sniper', 'grenadier', 'scout'], 2),
+    },
+  ];
+
+  setupMenu.setVisible(false);
+  world.worldRoot.visible = true;
+
+  const map = generateMap(matchCfg.seed, 2, matchCfg.mode, matchCfg.theme, matchCfg.mapSize);
+  sim = new Sim({
+    map,
+    mode: matchCfg.mode,
+    turnTime: matchCfg.turnTime,
+    turnLimit: matchCfg.turnLimit,
+    capLimit: matchCfg.capLimit,
+    friendlyFire: matchCfg.friendlyFire,
+    carePackages: matchCfg.carePackages,
+    seed: matchCfg.seed,
+    teams,
+  });
+  aiControllers = [];
+  preExecSnap = null;
+  prePlanSnap = null;
+  localTurnDeploys = [];
+  netPendingTurns.clear();
+  netReadyNext.clear();
+  isReplay = false;
+  execPaused = false;
+  world.buildArena(sim);
+  if (audioUnlocked) music.play(matchCfg.theme);
+  beginPlanning();
+  if (wasSetup && renderer.xr.isPresenting) {
+    placeArenaInFrontOfUser(renderer.xr.getCamera());
+  }
+}
+
 function enterPlanningForTeam(teamIdx) {
   viewerTeam = teamIdx;
   planSyncDirty = true;
@@ -374,6 +559,17 @@ function enterPlanningForTeam(teamIdx) {
 
 function beginPlanning() {
   for (const r of sim.robots) r.orders = [];
+  localTurnDeploys = [];
+  netReadyNext.delete(sim.turn);
+  prePlanSnap = sim.snapshot();
+
+  if (netplay.isConnected()) {
+    const myTeam = netplay.localTeam;
+    netPendingTurns.delete(sim.turn);
+    enterPlanningForTeam(myTeam);
+    return;
+  }
+
   const firstHuman = sim.teams.findIndex(t => t.control === 'human' && !t.eliminated);
   if (firstHuman === -1) {
     viewerTeam = 0;
@@ -449,8 +645,77 @@ function drainEvents() {
   sim.events = [];
 }
 
+function serializeLocalTurn() {
+  const myTeam = netplay.localTeam;
+  const team = sim.teams[myTeam];
+  const mine = sim.robots.filter(r => r.team === myTeam && !r.autonomous);
+  return {
+    type: 'turn_orders',
+    turn: sim.turn,
+    team: myTeam,
+    ordersByIdx: mine.map(r => (r.alive ? structuredClone(r.orders || []) : [])),
+    airStrikes: structuredClone(team?.pendingAirStrikes || []),
+    deploys: structuredClone(localTurnDeploys),
+  };
+}
+
+function tryLaunchNetTurn() {
+  if (!sim || !netplay.isConnected()) return false;
+  const pkt = netPendingTurns.get(sim.turn);
+  if (!pkt || !pkt[0] || !pkt[1]) return false;
+
+  const hadDeploys = (pkt[0].deploys?.length || 0) + (pkt[1].deploys?.length || 0) > 0;
+  if (prePlanSnap) sim.restore(prePlanSnap);
+
+  for (const teamIdx of [0, 1]) {
+    const p = pkt[teamIdx];
+    const tm = sim.teams[teamIdx];
+    for (const dep of (p.deploys || [])) {
+      if (dep.kind === 'robohound') sim.deployRoboHound(teamIdx, dep.tx, dep.ty);
+      else if (dep.kind === 'electrobot') sim.deployElectroBot(teamIdx, dep.tx, dep.ty);
+    }
+    tm.pendingAirStrikes = structuredClone(p.airStrikes || []);
+    tm.airStrikes = Math.max(0, (tm.airStrikes || 0) - tm.pendingAirStrikes.length);
+    const mine = sim.robots.filter(r => r.team === teamIdx && !r.autonomous);
+    mine.forEach((r, idx) => {
+      r.orders = (r.alive && p.ordersByIdx[idx]) ? structuredClone(p.ordersByIdx[idx]) : [];
+    });
+  }
+
+  netPendingTurns.delete(sim.turn);
+  drainEvents();
+  if (hadDeploys) world.buildArena(sim);
+  viewerTeam = netplay.localTeam;
+  world.visibleSet = sim.teamVision(viewerTeam);
+  startExecution(false);
+  return true;
+}
+
 function advanceHumanOrExecute() {
   if (!sim || phase !== 'plan') return;
+  if (netplay.isConnected()) {
+    audio.ui('ok');
+    const pkg = serializeLocalTurn();
+    const pkt = netPendingTurns.get(sim.turn) || [null, null];
+    pkt[pkg.team] = pkg;
+    netPendingTurns.set(sim.turn, pkt);
+    netplay.send(pkg);
+    if (!tryLaunchNetTurn()) {
+      planner.cancelPull();
+      planner.setVisible(false);
+      world.setPlanningVisuals(false);
+      world.setSelected(null);
+      world.drawPreview(null);
+      world.drawPlans([], sim, null, sim.turnTime, []);
+      world.clearTargeting();
+      phase = 'waiting';
+      hintText = 'WAITING FOR P2 ORDERS...';
+      planSyncDirty = true;
+      updateArenaBanner();
+    }
+    return;
+  }
+
   const nextHuman = sim.teams.findIndex((t, idx) => idx > viewerTeam && t.control === 'human' && !t.eliminated);
   if (nextHuman !== -1) {
     audio.ui('ok');
@@ -551,11 +816,15 @@ function handleSetupAction(hit) {
   if (hit.kind === 'pad') {
     const ok = setupMenu.addClass(hit.cls);
     audio.ui(ok ? 'ok' : 'bad');
+    if (ok) syncGuestSquadIfNeeded();
     return true;
   }
   if (hit.kind === 'slot') {
     const ok = setupMenu.removeSlot(hit.index);
-    if (ok) audio.ui();
+    if (ok) {
+      audio.ui();
+      syncGuestSquadIfNeeded();
+    }
     return ok;
   }
   if (hit.kind === 'button') {
@@ -574,6 +843,47 @@ function handleSetupAction(hit) {
     if (id === 'setup_tab_settings') {
       setupMenu.setTab('settings');
       audio.ui();
+      return true;
+    }
+    if (id === 'setup_tab_multi') {
+      setupMenu.setTab('multi');
+      audio.ui();
+      return true;
+    }
+    if (id === 'setup_mp_host') {
+      netplay.hostRoom();
+      audio.ui('ok');
+      return true;
+    }
+    if (id === 'setup_mp_leave') {
+      netplay.disconnect();
+      audio.ui();
+      return true;
+    }
+    if (id === 'setup_mp_clr') {
+      setupMenu.joinCodeInput = '';
+      setupMenu.syncUI();
+      audio.ui();
+      return true;
+    }
+    if (id === 'setup_mp_join') {
+      if (setupMenu.joinCodeInput.length === 4) {
+        netplay.joinRoom(setupMenu.joinCodeInput);
+        audio.ui('ok');
+      } else {
+        audio.ui('bad');
+      }
+      return true;
+    }
+    if (id.startsWith('setup_mp_key_')) {
+      const digit = id.slice(13);
+      if (setupMenu.joinCodeInput.length < 4) {
+        setupMenu.joinCodeInput += digit;
+        setupMenu.syncUI();
+        audio.ui();
+      } else {
+        audio.ui('bad');
+      }
       return true;
     }
     if (id.startsWith('setup_aicount_')) {
@@ -647,10 +957,20 @@ function handleSetupAction(hit) {
     if (id === 'setup_autofill') {
       const ok = setupMenu.autoFill();
       audio.ui(ok ? 'ok' : 'bad');
+      if (ok) syncGuestSquadIfNeeded();
       return true;
     }
     if (id === 'setup_deploy') {
       if (setupMenu.roster.length === 0) {
+        audio.ui('bad');
+        return false;
+      }
+      if (netplay.isConnected()) {
+        if (netplay.role === 'host') {
+          audio.ui('ok');
+          startNewNetMatch(true);
+          return true;
+        }
         audio.ui('bad');
         return false;
       }
@@ -660,6 +980,47 @@ function handleSetupAction(hit) {
     }
   }
   return false;
+}
+
+function handleNextTurnAction() {
+  if (phase === 'exec' && sim) {
+    let guard = 0;
+    while (guard++ < 4000) {
+      const running = sim.step(TICK);
+      drainEvents();
+      if (!running) break;
+    }
+    finishExecution();
+  }
+  if (phase !== 'review' || !sim) return;
+  audio.ui('ok');
+  if (netplay.isConnected()) {
+    if (sim.over) {
+      if (netplay.role === 'host') {
+        startNewNetMatch(true);
+      } else {
+        hintText = 'WAITING FOR HOST TO START REMATCH';
+        netplay.send({ type: 'rematch_request' });
+      }
+      return;
+    }
+    const myTeam = netplay.localTeam;
+    const ready = netReadyNext.get(sim.turn) || { 0: false, 1: false };
+    ready[myTeam] = true;
+    netReadyNext.set(sim.turn, ready);
+    netplay.send({ type: 'next_turn', turn: sim.turn, team: myTeam });
+    if (ready[0] && ready[1]) {
+      netReadyNext.delete(sim.turn);
+      beginPlanning();
+    } else {
+      phase = 'waiting_next';
+      hintText = 'WAITING FOR P2 TO PRESS NEXT...';
+      updateArenaBanner();
+    }
+    return;
+  }
+  if (sim.over) startNewMatch(true);
+  else beginPlanning();
 }
 
 function handleHudButton(id) {
@@ -778,28 +1139,38 @@ function handleHudButton(id) {
     case 'spd1': execSpeed = 1; audio.ui(); break;
     case 'spd2': execSpeed = 2; audio.ui(); break;
     case 'replay':
-      if (phase === 'review') replayLastTurn();
+    case 'pill_replay':
+      if (phase === 'exec' || phase === 'review') replayLastTurn();
       break;
     case 'next':
-      if (phase === 'review') {
-        audio.ui('ok');
-        if (sim.over) startNewMatch(true);
-        else beginPlanning();
-      }
+    case 'pill_next':
+      handleNextTurnAction();
       break;
 
     case 'theme': {
+      if (netplay.isConnected() && netplay.role === 'guest') {
+        audio.ui('bad');
+        hintText = 'HOST SETS THEME · RETURN TO SETUP TO CHANGE';
+        break;
+      }
       const idx = (THEME_CYCLE.indexOf(matchCfg.theme) + 1) % THEME_CYCLE.length;
       matchCfg.theme = THEME_CYCLE[idx];
       audio.ui('ok');
-      startNewMatch(true);
+      if (netplay.isConnected()) startNewNetMatch(true);
+      else startNewMatch(true);
       break;
     }
     case 'mode': {
+      if (netplay.isConnected() && netplay.role === 'guest') {
+        audio.ui('bad');
+        hintText = 'HOST SETS MODE · RETURN TO SETUP TO CHANGE';
+        break;
+      }
       const idx = (MODE_CYCLE.indexOf(matchCfg.mode) + 1) % MODE_CYCLE.length;
       matchCfg.mode = MODE_CYCLE[idx];
       audio.ui('ok');
-      startNewMatch(true);
+      if (netplay.isConnected()) startNewNetMatch(true);
+      else startNewMatch(true);
       break;
     }
     case 'setup':
@@ -984,6 +1355,7 @@ function commitMapPointAction(worldPoint) {
       hintText = `ROBOHOUND MUST DEPLOY INSIDE ${team.name.toUpperCase()} HOME BASE`;
       return true;
     }
+    localTurnDeploys.push({ kind: 'robohound', tx, ty });
     drainEvents();
     world.visibleSet = sim.teamVision(viewerTeam);
     tool = 'move';
@@ -1000,6 +1372,7 @@ function commitMapPointAction(worldPoint) {
       hintText = 'ELECTROBOT NEEDS AN OPEN WALKABLE TILE';
       return true;
     }
+    localTurnDeploys.push({ kind: 'electrobot', tx, ty });
     drainEvents();
     world.visibleSet = sim.teamVision(viewerTeam);
     tool = 'move';
@@ -1281,6 +1654,7 @@ function finishActiveGrab(sourceId, endWorldPoint = null) {
   } else if (activeGrab.kind === 'setup_drag') {
     const res = setupMenu.endDrag(endWorldPoint);
     if (res.handled) audio.ui(res.added ? 'ok' : undefined);
+    if (res.added) syncGuestSquadIfNeeded();
   }
   activeGrab = null;
 }
@@ -2009,7 +2383,7 @@ renderer.setAnimationLoop(() => {
   if (phase !== 'setup') {
     world.updateMR(phase === 'exec' && !execPaused ? dt * Math.min(execSpeed, 2) : dt, activeCam);
   }
-  if (palmHud.updateAnchor(
+  const pillRes = palmHud.updateAnchor(
     hands,
     controllers,
     activeCam,
@@ -2017,8 +2391,11 @@ renderer.setAnimationLoop(() => {
     dt,
     renderer.xr.isPresenting,
     phase
-  ) === 'open_menu') {
+  );
+  if (pillRes === 'open_menu') {
     audio.ui('ok');
+  } else if (pillRes) {
+    handleHudButton(pillRes);
   }
   palmHud.stepAnimations(dt);
   planner.stepAnimations(dt);

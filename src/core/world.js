@@ -2250,16 +2250,25 @@ export class World {
     const hpBarGroup = new THREE.Group();
     hpBarGroup.position.set(0, CLASSES[r.cls].height + 0.48, 0);
     hpBarGroup.userData.isUiIndicator = true;
-    const hpBg = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.92, 0.14),
-      new THREE.MeshBasicMaterial({ color: 0x060b12, transparent: true, opacity: 0.82, depthWrite: false, side: THREE.DoubleSide })
+    const hpFrame = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.98, 0.175),
+      new THREE.MeshBasicMaterial({ color: 0xb8e6ff, transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide })
     );
+    hpFrame.renderOrder = 7;
+    hpBarGroup.add(hpFrame);
+    const hpBg = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.94, 0.145),
+      new THREE.MeshBasicMaterial({ color: 0x0d1a2e, transparent: true, opacity: 0.94, depthWrite: false, side: THREE.DoubleSide })
+    );
+    hpBg.position.z = 0.006;
+    hpBg.renderOrder = 8;
     hpBarGroup.add(hpBg);
     const hpFill = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.84, 0.085),
-      new THREE.MeshBasicMaterial({ color: 0x3ad17a, depthWrite: false, side: THREE.DoubleSide })
+      new THREE.PlaneGeometry(0.86, 0.095),
+      new THREE.MeshBasicMaterial({ color: 0x39ff88, depthWrite: false, side: THREE.DoubleSide })
     );
-    hpFill.position.z = 0.005;
+    hpFill.position.z = 0.014;
+    hpFill.renderOrder = 9;
     hpBarGroup.add(hpFill);
     hpBarGroup.visible = this.mrMode;
     rig.root.add(hpBarGroup);
@@ -3303,8 +3312,8 @@ export class World {
         if (showHp) {
           const frac = THREE.MathUtils.clamp(r.hp / Math.max(1, r.maxHp), 0, 1);
           v.hpFill.scale.x = Math.max(0.001, frac);
-          v.hpFill.position.x = -0.42 * (1 - frac);
-          v.hpFill.material.color.setHex(frac > 0.6 ? 0x3ad17a : frac > 0.3 ? 0xf2b134 : 0xe8433a);
+          v.hpFill.position.x = -0.43 * (1 - frac);
+          v.hpFill.material.color.setHex(frac > 0.6 ? 0x39ff88 : frac > 0.3 ? 0xffd233 : 0xff3b3b);
         }
       }
     }
@@ -4813,12 +4822,12 @@ export class World {
     }
 
     if (activeCamera) {
+      const cam = activeCamera.cameras?.[0] || activeCamera;
       const camWorld = new THREE.Vector3();
-      activeCamera.getWorldPosition(camWorld);
-      const camLocal = this.worldRoot.worldToLocal(camWorld);
+      cam.getWorldPosition(camWorld);
       for (const v of this.robotViews.values()) {
         if (v.hpBarGroup && v.hpBarGroup.visible) {
-          v.hpBarGroup.lookAt(camLocal);
+          v.hpBarGroup.lookAt(camWorld);
         }
       }
     }
