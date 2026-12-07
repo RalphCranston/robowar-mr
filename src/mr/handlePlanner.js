@@ -1,0 +1,474 @@
+import * as THREE from 'three';
+import { CLASSES } from '../core/config.js';
+import { createRobotModel, poseRobot } from '../core/models.js';
+import { projectTimeline, orderDuration, splitMovePathByTime } from '../core/sim.js';
+
+const HANDLE_HEIGHT = 0.115; // 11.5cm above tabletop (cleanly clears miniature houses/trees)
+const RING_RADIUS = 0.020;   // 2.0cm pinch ring radius
+const GRAB_RADIUS = 0.068;   // 6.8cm comfortable hand/controller grab radius
+
+export class HandlePlanner {
+  constructor(arenaRoot, world) {
+    this.arenaRoot = arenaRoot;
+    this.world = world;
+
+    this.group = new THREE.Group();
+    this.arenaRoot.add(this.group);
+
+    this.handles = new Map(); // robotId -> { id, root, ring, orb, stem, ringMat, stemMat, anchorLocal, grabTarget }
+    this.waypointGhosts = new Map(); // robotId -> { cls, team, rig }
+
+    // Shared geometries
+    this._ringGeo = new THREE.TorusGeometry(RING_RADIUS, 0.0042, 12, 28);
+    this._selRingGeo = new THREE.TorusGeometry(0.026, 0.0028, 8, 28);
+    this._orbGeo = new THREE.SphereGeometry(0.010, 14, 14);
+    this._stemGeo = new THREE.CylinderGeometry(0.0024, 0.0024, 1, 8);
+    this._hitGeo = new THREE.SphereGeometry(0.032, 10, 10);
+    this._hitMat = new THREE.MeshBasicMaterial({ visible: false });
+
+    // Elastic string mesh (stretches in arenaRoot space during a pull)
+    this.stringMat = new THREE.MeshBasicMaterial({
+      color: 0x52ebff,
+      transparent: true,
+      opacity: 0.95,
+    });
+    this.elasticString = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0030, 0.0030, 1, 10),
+      this.stringMat
+    );
+    this.elasticString.visible = false;
+    this.arenaRoot.add(this.elasticString);
+
+    this.activePull = null;
+    this._dragGhost = null;
+  }
+
+  setVisible(on) {
+    this.group.visible = on;
+    if (!on) {
+      this.elasticString.visible = false;
+      this._hideDragGhost();
+      for (const g of this.waypointGhosts.values()) g.rig.root.visible = false;
+    }
+  }
+
+  _ensureHandle(r) {
+    let h = this.handles.get(r.id);
+    if (h) return h;
+
+    const root = new THREE.Group();
+    const ringMat = new THREE.MeshStandardMaterial({
+      color: 0x52ebff,
+      emissive: 0x1aa4bd,
+      emissiveIntensity: 1.0,
+      roughness: 0.25,
+      metalness: 0.25,
+    });
+    const stemMat = new THREE.MeshBasicMaterial({
+      color: 0x52ebff,
+      transparent: true,
+      opacity: 0.72,
+    });
+
+    const ring = new THREE.Mesh(this._ringGeo, ringMat);
+    const orbMat = new THREE.MeshBasicMaterial({ color: 0xc8fbff, transparent: true, opacity: 0.90 });
+    const orb = new THREE.Mesh(this._orbGeo, orbMat);
+    const hitSphere = new THREE.Mesh(this._hitGeo, this._hitMat);
+    hitSphere.userData.robotId = r.id;
+
+    const headGroup = new THREE.Group();
+    headGroup.add(ring, orb, hitSphere);
+    root.add(headGroup);
+
+    const stem = new THREE.Mesh(this._stemGeo, stemMat);
+    root.add(stem);
+
+    const selRingMat = new THREE.MeshBasicMaterial({ color: 0x00ffaa, transparent: true, opacity: 0.92 });
+    const selRing = new THREE.Mesh(this._selRingGeo, selRingMat);
+    selRing.rotation.x = Math.PI / 2;
+    selRing.visible = false;
+    root.add(selRing);
+
+    this.group.add(root);
+    h = {
+      id: r.id,
+      root,
+      headGroup,
+      ring,
+      orb,
+      orbMat,
+      hitSphere,
+      stem,
+      selRing,
+      selRingMat,
+      ringMat,
+      stemMat,
+      anchorLocal: new THREE.Vector3(),
+      baseY: 0.02,
+      fullClock: false,
+    };
+    this.handles.set(r.id, h);
+    return h;
+  }
+
+  _ensureWaypointGhost(r, teamColor) {
+    let g = this.waypointGhosts.get(r.id);
+    if (g && g.cls === r.cls) return g;
+    if (g) {
+      this.world.worldRoot.remove(g.rig.root);
+    }
+    const rig = createRobotModel(r.cls, teamColor, { ghost: true });
+    rig.root.visible = false;
+    this.world.worldRoot.add(rig.root);
+    g = { cls: r.cls, rig };
+    this.waypointGhosts.set(r.id, g);
+    return g;
+  }
+
+  syncHandles(sim, viewerTeam, selectedId, activeGrabRobotId = null, time = 0) {
+    if (!sim || !this.group.visible) return;
+    const mine = sim.robots.filter(r => r.alive && r.team === viewerTeam && !r.autonomous);
+    const validIds = new Set(mine.map(r => r.id));
+
+    for (const [id, h] of this.handles) {
+      if (!validIds.has(id)) {
+        this.group.remove(h.root);
+        this.handles.delete(id);
+      }
+    }
+    for (const [id, g] of this.waypointGhosts) {
+      if (!validIds.has(id)) {
+        this.world.worldRoot.remove(g.rig.root);
+        this.waypointGhosts.delete(id);
+      }
+    }
+
+    const s = this.world.worldRoot.scale.x;
+    const teamColor = sim.teams[viewerTeam]?.color ?? 0x3a8ee8;
+
+    for (const r of mine) {
+      const h = this._ensureHandle(r);
+      const tl = projectTimeline(r, r.orders, sim.turnTime);
+      const endSt = tl.endState;
+      const rem = sim.turnTime - tl.total;
+      const fullClock = rem <= 0.12;
+      h.fullClock = fullClock;
+
+      // Anchor handle at the robot's projected end-of-orders location so chaining is intuitive
+      const baseZ = CLASSES[r.cls].height * (endSt.stance === 'crouch' ? 0.68 : 1.0);
+      const baseLocal = this.world.simToArenaLocal(endSt.x, endSt.y, baseZ);
+      h.anchorLocal.copy(baseLocal);
+      h.baseY = baseLocal.y;
+
+      const isSelected = r.id === selectedId;
+      const isPulling = r.id === activeGrabRobotId;
+
+      const colorHex = fullClock
+        ? (isSelected ? 0xffca28 : 0xff9100)
+        : (isSelected ? 0x00ffaa : 0x3b82f6);
+      const emissiveHex = fullClock
+        ? (isSelected ? 0xf57c00 : 0xd84315)
+        : (isSelected ? 0x00c888 : 0x1d4ed8);
+      const orbHex = fullClock
+        ? (isSelected ? 0xfff3b0 : 0xffcc80)
+        : (isSelected ? 0xc8fff0 : 0x93c5fd);
+
+      // Selected robot gets an unmistakable glowing ground halo around its live position on the map
+      const liveBase = this.world.simToArenaLocal(r.x, r.y, 0.02);
+      h.selRing.visible = isSelected;
+      if (isSelected) {
+        h.selRing.position.set(liveBase.x, liveBase.y + 0.004, liveBase.z);
+        h.selRing.scale.setScalar(1.0 + 0.12 * Math.sin(time * 5.0));
+        h.selRingMat.color.setHex(fullClock ? 0xffca28 : 0x00ffaa);
+      }
+
+      if (!isPulling) {
+        h.ringMat.color.setHex(colorHex);
+        h.ringMat.emissive.setHex(emissiveHex);
+        h.stemMat.color.setHex(colorHex);
+        h.stemMat.opacity = isSelected ? 0.95 : 0.50;
+        h.orbMat.color.setHex(orbHex);
+
+        const bob = isSelected ? Math.sin(time * 3.6) * 0.004 : 0;
+        const topY = (isSelected ? HANDLE_HEIGHT + 0.055 : HANDLE_HEIGHT) + bob;
+        h.headGroup.position.set(baseLocal.x, topY, baseLocal.z);
+        h.ring.rotation.y = time * (isSelected ? 1.8 : 0.6);
+        h.ring.scale.setScalar(isSelected ? 1.38 : 0.84);
+        h.orb.scale.setScalar(isSelected ? 1.25 : 0.9);
+
+        const stemLen = Math.max(0.015, topY - baseLocal.y);
+        h.stem.visible = true;
+        h.stem.position.set(baseLocal.x, baseLocal.y + stemLen * 0.5, baseLocal.z);
+        h.stem.scale.set(isSelected ? 1.35 : 0.85, stemLen, isSelected ? 1.35 : 0.85);
+      } else {
+        h.stem.visible = false;
+      }
+
+      // Show a translucent destination ghost at the chained waypoint when orders exist
+      const wg = this._ensureWaypointGhost(r, teamColor);
+      const movedAway = Math.hypot(endSt.x - r.x, endSt.y - r.y) > 0.18 || r.orders.length > 0;
+      if (movedAway && !isPulling) {
+        wg.rig.root.visible = true;
+        wg.rig.root.position.set(endSt.x, 0, endSt.y);
+        wg.rig.body.rotation.y = -endSt.heading;
+        wg.rig.anim.crouch = endSt.stance === 'crouch' ? 1 : 0;
+        poseRobot(wg.rig, 0, false, 0);
+      } else {
+        wg.rig.root.visible = false;
+      }
+
+      void s;
+    }
+  }
+
+  findHandleAtPoint(worldPoint) {
+    if (!this.group.visible) return null;
+    const tmp = new THREE.Vector3();
+    let bestId = null;
+    let bestD = GRAB_RADIUS;
+    for (const [id, h] of this.handles) {
+      h.headGroup.getWorldPosition(tmp);
+      const d = worldPoint.distanceTo(tmp);
+      if (d < bestD) {
+        bestD = d;
+        bestId = id;
+      }
+    }
+    return bestId;
+  }
+
+  raycastHandles(raycaster) {
+    if (!this.group.visible) return null;
+    const targets = [];
+    for (const h of this.handles.values()) targets.push(h.hitSphere);
+    const hits = raycaster.intersectObjects(targets, false);
+    if (hits.length > 0) {
+      return hits[0].object.userData.robotId ?? null;
+    }
+    return null;
+  }
+
+  _showDragGhost(r, teamColor) {
+    if (this._dragGhost && this._dragGhost.cls !== r.cls) {
+      this.world.worldRoot.remove(this._dragGhost.rig.root);
+      this._dragGhost = null;
+    }
+    if (!this._dragGhost) {
+      const rig = createRobotModel(r.cls, teamColor, { ghost: true });
+      this.world.worldRoot.add(rig.root);
+      this._dragGhost = { cls: r.cls, rig };
+    }
+    this._dragGhost.rig.root.visible = true;
+  }
+
+  _hideDragGhost() {
+    if (this._dragGhost) {
+      this._dragGhost.rig.root.visible = false;
+    }
+  }
+
+  beginPull(robotId, sim, viewerTeam) {
+    const r = sim?.entity(robotId);
+    if (!r || !r.alive || r.team !== viewerTeam || r.autonomous) return false;
+
+    const tl = projectTimeline(r, r.orders, sim.turnTime);
+    const rem = sim.turnTime - tl.total;
+
+    let replaceLastMove = false;
+    let legFromSt = tl.final;
+    let legBudget = Math.max(0, rem);
+
+    // If clock is full and last order was a move, redirect that final move leg cleanly
+    if (rem <= 0.12 && r.orders.length > 0 && r.orders[r.orders.length - 1].type === 'move') {
+      const prevTl = projectTimeline(r, r.orders.slice(0, -1), sim.turnTime);
+      if (sim.turnTime - prevTl.total > 0.08) {
+        replaceLastMove = true;
+        legFromSt = prevTl.final;
+        legBudget = sim.turnTime - prevTl.total;
+      }
+    }
+
+    const teamColor = sim.teams[viewerTeam]?.color ?? 0x3a8ee8;
+    this._showDragGhost(r, teamColor);
+
+    this.activePull = {
+      robotId,
+      replaceLastMove,
+      legFromSt,
+      legBudget,
+      lastGx: null,
+      lastGy: null,
+      path: null,
+      split: null,
+      dur: 0,
+      clamped: false,
+      ghostSimX: legFromSt.x,
+      ghostSimY: legFromSt.y,
+      ghostHeading: legFromSt.heading,
+    };
+    return true;
+  }
+
+  _findNearestWalkable(sim, gx, gy, canCrossWater, simX, simY) {
+    const W = sim.map.w, H = sim.map.h;
+    if (sim.map.walkable(gx, gy, canCrossWater)) return { tx: gx, ty: gy };
+    let best = null;
+    let bestD = Infinity;
+    for (let rad = 1; rad <= 4; rad++) {
+      for (let dx = -rad; dx <= rad; dx++) {
+        for (let dy = -rad; dy <= rad; dy++) {
+          if (Math.abs(dx) !== rad && Math.abs(dy) !== rad) continue;
+          const tx = THREE.MathUtils.clamp(gx + dx, 1, W - 2);
+          const ty = THREE.MathUtils.clamp(gy + dy, 1, H - 2);
+          if (!sim.map.walkable(tx, ty, canCrossWater)) continue;
+          const d = (tx + 0.5 - simX) ** 2 + (ty + 0.5 - simY) ** 2;
+          if (d < bestD) { bestD = d; best = { tx, ty }; }
+        }
+      }
+      if (best) return best;
+    }
+    return null;
+  }
+
+  updatePull(worldPoint, sim) {
+    const pull = this.activePull;
+    if (!pull || !sim) return null;
+    const r = sim.entity(pull.robotId);
+    if (!r) return null;
+
+    // Position pulled handle orb in arenaRoot local space
+    const localPt = this.arenaRoot.worldToLocal(worldPoint.clone());
+    localPt.y = Math.max(0.045, localPt.y);
+    const h = this.handles.get(pull.robotId);
+    if (h) {
+      h.headGroup.position.copy(localPt);
+      h.stem.visible = false;
+    }
+
+    // Convert worldPoint to clamped interior sim tile, snapping onto nearest walkable tile if aimed at wall/cover
+    const simPt = this.world.worldPointToSim(worldPoint);
+    const W = sim.map.w, H = sim.map.h;
+    const rawGx = THREE.MathUtils.clamp(simPt.tx, 1, W - 2);
+    const rawGy = THREE.MathUtils.clamp(simPt.ty, 1, H - 2);
+    const canCrossWater = r.cls === 'scout';
+    const snapped = this._findNearestWalkable(sim, rawGx, rawGy, canCrossWater, simPt.x, simPt.y);
+    const gx = snapped ? snapped.tx : rawGx;
+    const gy = snapped ? snapped.ty : rawGy;
+
+    // Only recompute A* when resolved tile changes
+    if (gx !== pull.lastGx || gy !== pull.lastGy) {
+      pull.lastGx = gx;
+      pull.lastGy = gy;
+      const startTx = Math.floor(pull.legFromSt.x);
+      const startTy = Math.floor(pull.legFromSt.y);
+
+      if (startTx === gx && startTy === gy) {
+        pull.path = [];
+        pull.split = null;
+        pull.dur = 0;
+        pull.clamped = false;
+        pull.ghostSimX = pull.legFromSt.x;
+        pull.ghostSimY = pull.legFromSt.y;
+        pull.ghostHeading = pull.legFromSt.heading;
+      } else {
+        const path = sim.map.findPath(startTx, startTy, gx, gy, { canCrossWater });
+        if (path && path.length) {
+          pull.path = path;
+          const split = splitMovePathByTime(r, pull.legFromSt, path, pull.legBudget);
+          const { dur, end } = orderDuration(r, { type: 'move', path }, pull.legFromSt);
+          pull.split = split;
+          pull.dur = dur;
+          pull.clamped = dur > pull.legBudget + 0.02;
+          if (split.cutoffPoint) {
+            pull.ghostSimX = split.cutoffPoint.x;
+            pull.ghostSimY = split.cutoffPoint.y;
+            pull.ghostHeading = split.cutoffPoint.heading;
+          } else {
+            pull.ghostSimX = end.x;
+            pull.ghostSimY = end.y;
+            pull.ghostHeading = end.heading;
+          }
+        }
+        // If findPath failed (isolated tile), preserve the last valid path/ghost so the elastic line doesn't snap/turn red
+      }
+
+      const pathColor = pull.clamped ? 0xffd54f : 0x45e3ff;
+      if (pull.split) {
+        this.world.drawPreview(pull.split, pathColor, true);
+      } else {
+        this.world.drawPreview(null);
+      }
+      this.world.setHoverTile(gx, gy, pathColor);
+    }
+
+    // Update drag ghost pose at the clamped destination
+    if (this._dragGhost) {
+      const rig = this._dragGhost.rig;
+      rig.root.visible = true;
+      rig.root.position.set(pull.ghostSimX, 0, pull.ghostSimY);
+      rig.body.rotation.y = -pull.ghostHeading;
+      rig.anim.crouch = pull.legFromSt.stance === 'crouch' ? 1 : 0;
+      poseRobot(rig, 0, false, 0);
+    }
+
+    // Stretch glowing elastic string from clamped ghost to pulled handle orb
+    const ghostTopZ = CLASSES[r.cls].height * (pull.legFromSt.stance === 'crouch' ? 0.55 : 0.8);
+    const anchorLocal = this.world.simToArenaLocal(pull.ghostSimX, pull.ghostSimY, ghostTopZ);
+    const delta = new THREE.Vector3().subVectors(localPt, anchorLocal);
+    const len = Math.max(0.002, delta.length());
+
+    this.elasticString.visible = true;
+    this.elasticString.position.copy(anchorLocal).addScaledVector(delta, 0.5);
+    this.elasticString.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.clone().normalize());
+
+    // Thin slightly under tension when over-pulled
+    const stretchFactor = pull.clamped ? Math.min(2.4, 1 + len * 3.0) : 1.0;
+    const thickness = THREE.MathUtils.clamp(1.15 / Math.sqrt(stretchFactor), 0.55, 1.15);
+    this.elasticString.scale.set(thickness, len, thickness);
+
+    const colHex = pull.clamped ? 0xffd54f : 0x52ebff;
+    this.stringMat.color.setHex(colHex);
+    if (h) {
+      h.ringMat.color.setHex(colHex);
+      h.ringMat.emissive.setHex(pull.clamped ? 0xd99b00 : 0x20c4e0);
+    }
+
+    return {
+      clamped: pull.clamped,
+      dur: pull.dur,
+      rem: pull.legBudget,
+      valid: !!(pull.path && pull.path.length),
+      invalid: false,
+      robotName: r.name,
+    };
+  }
+
+  commitPull(sim) {
+    const pull = this.activePull;
+    this.activePull = null;
+    this.elasticString.visible = false;
+    this._hideDragGhost();
+    this.world.drawPreview(null);
+    this.world.setHoverTile(null);
+
+    if (!pull || !sim) return false;
+    const r = sim.entity(pull.robotId);
+    if (!r || !pull.path || !pull.path.length) return false;
+    if (pull.legBudget <= 0.05 && !pull.replaceLastMove) return false;
+
+    if (pull.replaceLastMove) {
+      r.orders[r.orders.length - 1] = { type: 'move', path: pull.path };
+    } else {
+      r.orders.push({ type: 'move', path: pull.path });
+    }
+    return true;
+  }
+
+  cancelPull() {
+    this.activePull = null;
+    this.elasticString.visible = false;
+    this._hideDragGhost();
+    this.world.drawPreview(null);
+    this.world.setHoverTile(null);
+  }
+}
