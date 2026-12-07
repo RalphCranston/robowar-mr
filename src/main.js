@@ -878,6 +878,13 @@ function previewTargetingAtWorldPoint(worldPoint) {
   const gy = ty + 0.5;
 
   if (tool === 'move') {
+    if (!pointToMoveEnabled) {
+      world.clearTargeting();
+      world.drawPreview(null);
+      world.setHoverTile(null);
+      lastHoverMoveKey = '';
+      return;
+    }
     const r = selRobot();
     if (!r) return;
     const key = `${r.id}|${r.orders.length}|${tx}|${ty}`;
@@ -1013,6 +1020,7 @@ function commitMapPointAction(worldPoint) {
   const st = endState(r);
 
   if (tool === 'move') {
+    if (!pointToMoveEnabled) return false;
     const canCrossWater = r.cls === 'scout';
     if (!sim.map.walkable(tx, ty, canCrossWater)) {
       audio.ui('bad');

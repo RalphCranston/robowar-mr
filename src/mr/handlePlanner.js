@@ -10,11 +10,9 @@ const GRAB_RADIUS = 0.068;   // 6.8cm comfortable hand/controller grab radius
 
 const _qTmpPos = new THREE.Vector3();
 const _qCamPos = new THREE.Vector3();
-const _qCamQuat = new THREE.Quaternion();
+const _qToCam = new THREE.Vector3();
 const _qRight = new THREE.Vector3();
-const _qArenaQuat = new THREE.Quaternion();
-const _qArenaScale = new THREE.Vector3();
-const _qDummy = new THREE.Object3D();
+const _qUp = new THREE.Vector3(0, 1, 0);
 
 export class HandlePlanner {
   constructor(arenaRoot, world) {
@@ -51,10 +49,10 @@ export class HandlePlanner {
     this.activePull = null;
     this._dragGhost = null;
 
-    // Floating 2x3 non-Move quick-action cluster beside the selected robot's handle
+    // Floating non-Move quick-action cluster beside the selected robot's handle (billboarded in scene space)
     this.quickGroup = new THREE.Group();
     this.quickGroup.visible = false;
-    this.group.add(this.quickGroup);
+    (this.arenaRoot.parent || this.arenaRoot).add(this.quickGroup);
     this.quickButtons = [];
     this.quickBtnMap = new Map();
     this.quickHoverId = null;
@@ -63,7 +61,7 @@ export class HandlePlanner {
 
   _buildQuickActions() {
     const pw = 0.132;
-    const ph = 0.100;
+    const ph = 0.136;
     const plate = new THREE.Mesh(
       new THREE.BoxGeometry(pw, ph, 0.006),
       new THREE.MeshLambertMaterial({ color: 0x09111f, transparent: true, opacity: 0.92 })
@@ -79,24 +77,25 @@ export class HandlePlanner {
     this.quickGroup.add(border);
 
     const defs = [
-      { id: 'fire', label: 'FIRE', sub: 'TARGET', accent: '#ff7043', x: -0.031, y: 0.031 },
-      { id: 'stance', label: 'CROUCH', sub: 'STANCE', accent: '#ffa726', x: 0.031, y: 0.031 },
-      { id: 'shield', label: 'WAIT', sub: '+2.0s', accent: '#42a5f5', x: -0.031, y: 0.0 },
-      { id: 'watch', label: 'WATCH', sub: 'GUARD', accent: '#ba68c8', x: 0.031, y: 0.0 },
-      { id: 'undo', label: 'UNDO', sub: 'LAST', accent: '#ffb300', x: -0.031, y: -0.031 },
-      { id: 'clear', label: 'CLEAR', sub: 'ALL', accent: '#ef5350', x: 0.031, y: -0.031 },
+      { id: 'fire', label: 'FIRE', sub: 'TARGET', accent: '#ff7043', x: -0.031, y: 0.048, w: 0.056, h: 0.028, texW: 192, texH: 96 },
+      { id: 'stance', label: 'CROUCH', sub: 'STANCE', accent: '#ffa726', x: 0.031, y: 0.048, w: 0.056, h: 0.028, texW: 192, texH: 96 },
+      { id: 'shield', label: 'WAIT', sub: '+2.0s', accent: '#42a5f5', x: -0.031, y: 0.017, w: 0.056, h: 0.028, texW: 192, texH: 96 },
+      { id: 'watch', label: 'WATCH', sub: 'GUARD', accent: '#ba68c8', x: 0.031, y: 0.017, w: 0.056, h: 0.028, texW: 192, texH: 96 },
+      { id: 'undo', label: 'UNDO', sub: 'LAST', accent: '#ffb300', x: -0.031, y: -0.014, w: 0.056, h: 0.028, texW: 192, texH: 96 },
+      { id: 'clear', label: 'CLEAR', sub: 'ALL', accent: '#ef5350', x: 0.031, y: -0.014, w: 0.056, h: 0.028, texW: 192, texH: 96 },
+      { id: 'execute', label: 'EXECUTE ▸', sub: 'RUN TURN', accent: '#28d17c', x: 0, y: -0.048, w: 0.118, h: 0.030, texW: 256, texH: 96 },
     ];
     for (const d of defs) {
       const btn = createKeycap3D({
         id: d.id,
-        w: 0.056,
-        h: 0.028,
+        w: d.w,
+        h: d.h,
         depth: 0.009,
         label: d.label,
         sub: d.sub,
         accent: d.accent,
-        texW: 192,
-        texH: 96,
+        texW: d.texW,
+        texH: d.texH,
       });
       btn.group.position.set(d.x, d.y, 0.003);
       this.quickGroup.add(btn.group);
@@ -311,37 +310,33 @@ export class HandlePlanner {
       this._updateQuickBtn('undo', { disabled: !hasOrders });
       this._updateQuickBtn('clear', { disabled: !hasOrders });
 
+      const hasNextHuman = sim.teams.some((t, idx) => idx > viewerTeam && t.control === 'human' && !t.eliminated);
+      const queuedOrders = sim.robots.filter(u => u.team === viewerTeam && u.alive && u.orders.length > 0).length;
+      this._updateQuickBtn('execute', {
+        label: 'EXECUTE ▸',
+        sub: hasNextHuman ? 'NEXT PLAYER' : (queuedOrders > 0 ? `${queuedOrders} READY` : 'RUN TURN'),
+        disabled: false,
+      });
+
       this.group.updateMatrixWorld(true);
       selHandle.headGroup.getWorldPosition(_qTmpPos);
 
       const cam = activeCam?.cameras?.[0] || activeCam;
       if (cam) {
         cam.getWorldPosition(_qCamPos);
-        cam.getWorldQuaternion(_qCamQuat);
-        _qRight.set(1, 0, 0).applyQuaternion(_qCamQuat);
-        _qRight.y = 0;
-        if (_qRight.lengthSq() < 0.001) _qRight.set(1, 0, 0);
-        _qRight.normalize();
       } else {
         _qCamPos.set(0, 1.45, 0.9);
-        _qRight.set(1, 0, 0);
       }
 
-      _qTmpPos.addScaledVector(_qRight, 0.135);
-      _qTmpPos.y += 0.015;
-      this.group.worldToLocal(_qTmpPos);
-      this.quickGroup.position.copy(_qTmpPos);
+      _qToCam.subVectors(_qCamPos, _qTmpPos);
+      _qToCam.y = 0;
+      if (_qToCam.lengthSq() < 0.0001) _qToCam.set(0, 0, 1);
+      _qToCam.normalize();
+      _qRight.crossVectors(_qUp, _qToCam).normalize();
 
-      this.group.getWorldQuaternion(_qArenaQuat);
-      this.group.getWorldScale(_qArenaScale);
-      const invScale = 1 / Math.max(0.25, _qArenaScale.x);
-      this.quickGroup.scale.setScalar(invScale);
-
-      selHandle.headGroup.getWorldPosition(_qDummy.position);
-      _qDummy.position.addScaledVector(_qRight, 0.135);
-      _qDummy.position.y += 0.015;
-      _qDummy.lookAt(_qCamPos.x, _qCamPos.y - 0.02, _qCamPos.z);
-      this.quickGroup.quaternion.copy(_qArenaQuat).invert().multiply(_qDummy.quaternion);
+      this.quickGroup.position.copy(_qTmpPos).addScaledVector(_qRight, 0.135);
+      this.quickGroup.position.y += 0.015;
+      this.quickGroup.lookAt(_qCamPos.x, _qCamPos.y - 0.02, _qCamPos.z);
       this.quickGroup.visible = true;
     } else {
       this.quickGroup.visible = false;
