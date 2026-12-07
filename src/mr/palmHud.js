@@ -521,6 +521,12 @@ export class PalmHud {
   }
 
   updateState({ phase, sim, viewerTeam, selectedId, tool, execPaused, execSpeed, pullTelemetry = null, hintText = '', perfText = '', matchCfg = null, musicEnabled = true, pointToMoveEnabled = false }) {
+    if (!sim || phase === 'setup') {
+      this.root.visible = false;
+      this.page = 'main';
+      return;
+    }
+
     if (this.pillNextBtn) {
       this.pillNextBtn.label = sim.over ? 'REMATCH ▸' : 'NEXT ▸';
       this.pillNextBtn.sub = sim.over ? 'PLAY AGAIN' : 'NEXT TURN';
