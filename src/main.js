@@ -18,8 +18,8 @@ import { PalmHud } from './mr/palmHud.js';
 // ============================================================================
 // Renderer, Scene, Environment & Desktop Orbit Camera
 // ============================================================================
-const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(1);
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
@@ -680,6 +680,10 @@ function handleHudButton(id) {
   }
 
   switch (id) {
+    case 'open_menu':
+      palmHud.openFullMenu();
+      audio.ui('ok');
+      break;
     case 'move':
       if (phase === 'plan') { tool = 'move'; hintText = ''; audio.ui(); refreshPlan(); }
       break;
@@ -1234,8 +1238,18 @@ function tryStartPointInteraction(worldPoint, sourceId) {
     }
   }
 
-  // 3. Vertical robot grab handle (map movement ONLY via two-fist/two-grip or handle pull)
+  // 3. Selected robot quick-action buttons & vertical grab handle
   if (phase === 'plan') {
+    const qBtn = planner.hitTestQuickActionPoint(worldPoint);
+    if (qBtn) {
+      const now = performance.now();
+      if (now - lastPalmBtnAt > 360) {
+        lastPalmBtnAt = now;
+        planner.triggerQuickPress(qBtn);
+        handleHudButton(qBtn);
+      }
+      return true;
+    }
     const rid = planner.findHandleAtPoint(worldPoint);
     if (rid != null) {
       selectRobot(rid);
@@ -1325,6 +1339,13 @@ for (let i = 0; i < 2; i++) {
     if (tryStartPointInteraction(_worldPos, `ctrl${i}`)) return;
 
     if (phase === 'plan') {
+      const qRay = planner.hitTestQuickActionRay(_raycaster);
+      if (qRay) {
+        planner.triggerQuickPress(qRay.id);
+        handleHudButton(qRay.id);
+        return;
+      }
+
       const rid = planner.raycastHandles(_raycaster);
       if (rid != null) {
         selectRobot(rid);
@@ -1375,6 +1396,7 @@ for (let i = 0; i < 2; i++) {
 
 function updateHandsAndControllers(activeCam, dt) {
   let palmHovered = null;
+  let quickHovered = null;
   let anyMapPreviewed = false;
 
   // 1. Check Two-Fist (hands with 0.22s hold gate) or Two-Grip (controllers) map move/rotate/resize
@@ -1594,6 +1616,10 @@ function updateHandsAndControllers(activeCam, dt) {
 
       const pHover = palmHud.hitTestPoint(mid);
       if (pHover) palmHovered = pHover;
+      else if (phase === 'plan') {
+        const qHover = planner.hitTestQuickActionPoint(mid);
+        if (qHover) quickHovered = qHover;
+      }
 
       if (!handPinching[i] && pinchDist < 0.028) {
         handPinching[i] = true;
@@ -1627,8 +1653,10 @@ function updateHandsAndControllers(activeCam, dt) {
 
         const pRay = palmHud.hitTestRay(_raycaster);
         if (pRay) palmHovered = pRay.id;
+        const qRay = (!pRay && phase === 'plan') ? planner.hitTestQuickActionRay(_raycaster) : null;
+        if (qRay) quickHovered = qRay.id;
 
-        if (!activeGrab && phase === 'plan' && !pRay) {
+        if (!activeGrab && phase === 'plan' && !pRay && !qRay) {
           if (_raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
             anyMapPreviewed = true;
             previewTargetingAtWorldPoint(_hitPoint);
@@ -1664,8 +1692,9 @@ function updateHandsAndControllers(activeCam, dt) {
     }
   }
 
-  // Update Palm-Up Hand & Controller Pop-Up HUD hover state
+  // Update Pop-Up HUD & Handle Quick-Action hover state
   palmHud.setHoverId(palmHovered);
+  planner.setQuickHoverId(quickHovered);
 }
 
 // ============================================================================
@@ -1702,6 +1731,13 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   }
 
   if (phase === 'plan') {
+    const qHit = planner.hitTestQuickActionRay(_raycaster);
+    if (qHit) {
+      planner.triggerQuickPress(qHit.id);
+      handleHudButton(qHit.id);
+      return;
+    }
+
     const rid = planner.raycastHandles(_raycaster);
     if (rid != null) {
       selectRobot(rid);
@@ -1741,9 +1777,11 @@ renderer.domElement.addEventListener('pointermove', (e) => {
 
   const palmHit = palmHud.hitTestRay(_raycaster);
   palmHud.setHoverId(palmHit ? palmHit.id : null);
-  renderer.domElement.style.cursor = palmHit ? 'pointer' : 'default';
+  const qHit = (!palmHit && phase === 'plan') ? planner.hitTestQuickActionRay(_raycaster) : null;
+  planner.setQuickHoverId(qHit ? qHit.id : null);
+  renderer.domElement.style.cursor = (palmHit || qHit) ? 'pointer' : 'default';
 
-  if (phase === 'plan' && !palmHit) {
+  if (phase === 'plan' && !palmHit && !qHit) {
     if (_raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
       previewTargetingAtWorldPoint(_hitPoint);
     }
@@ -1798,11 +1836,11 @@ function placeArenaInFrontOfUser(xrCam, placeMenuToo = false) {
   if (forward.lengthSq() < 0.001) forward.set(0, 0, -1);
   forward.normalize();
 
-  // Setup menu sits right within comfortable seated pinch reach (44cm); battle table sits further out
+  // Setup menu sits right within comfortable seated pinch reach (34cm); battle table sits further out
   const isSetup = phase === 'setup';
-  const dist = isSetup ? 0.44 : (tableWidth * 0.5 + 0.22);
+  const dist = isSetup ? 0.34 : (tableWidth * 0.5 + 0.22);
   const tableY = isSetup
-    ? THREE.MathUtils.clamp(headPos.y - 0.32, 0.55, 1.05)
+    ? THREE.MathUtils.clamp(headPos.y - 0.31, 0.55, 1.08)
     : THREE.MathUtils.clamp(headPos.y - 0.38, 0.55, 0.95);
   arenaRoot.position.set(
     headPos.x + forward.x * dist,
@@ -1858,7 +1896,7 @@ btnEnter.addEventListener('click', async () => {
       btnEnter.textContent = 'Enter Mixed Reality';
     });
 
-    try { renderer.xr.setFramebufferScaleFactor(0.68); } catch {}
+    try { renderer.xr.setFramebufferScaleFactor(0.80); } catch {}
     await renderer.xr.setSession(session);
     try { renderer.xr.setFoveation(1.0); } catch {}
     renderer.setClearColor(0x000000, 0);
@@ -1922,6 +1960,7 @@ renderer.setAnimationLoop(() => {
     controls.update();
   }
 
+  const activeCam = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
   if (phase === 'exec' && sim) {
     if (!execPaused) {
       execAcc += dt * execSpeed;
@@ -1943,7 +1982,7 @@ renderer.setAnimationLoop(() => {
     setupMenu.animate(dt, elapsed);
   } else if (sim) {
     if (phase === 'plan') {
-      planner.syncHandles(sim, viewerTeam, selectedId, activeGrab?.robotId ?? null, elapsed);
+      planner.syncHandles(sim, viewerTeam, selectedId, activeGrab?.robotId ?? null, elapsed, activeCam, tool);
       if (planSyncDirty) {
         world.syncAll(0, world.visibleSet, viewerTeam);
         planSyncDirty = false;
@@ -1953,8 +1992,6 @@ renderer.setAnimationLoop(() => {
       planSyncDirty = false;
     }
   }
-
-  const activeCam = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
   if (matchOverGroup.visible) {
     const c = activeCam.cameras?.[0] || activeCam;
     const wp = new THREE.Vector3();
@@ -1964,7 +2001,7 @@ renderer.setAnimationLoop(() => {
   if (phase !== 'setup') {
     world.updateMR(phase === 'exec' && !execPaused ? dt * Math.min(execSpeed, 2) : dt, activeCam);
   }
-  palmHud.updateAnchor(
+  if (palmHud.updateAnchor(
     hands,
     controllers,
     activeCam,
@@ -1972,8 +2009,11 @@ renderer.setAnimationLoop(() => {
     dt,
     renderer.xr.isPresenting,
     phase
-  );
+  ) === 'open_menu') {
+    audio.ui('ok');
+  }
   palmHud.stepAnimations(dt);
+  planner.stepAnimations(dt);
   palmHud.updateState({
     phase,
     sim,

@@ -2,10 +2,19 @@ import * as THREE from 'three';
 import { CLASSES } from '../core/config.js';
 import { createRobotModel, poseRobot } from '../core/models.js';
 import { projectTimeline, orderDuration, splitMovePathByTime } from '../core/sim.js';
+import { createKeycap3D, paintKeycap } from './palmHud.js';
 
 const HANDLE_HEIGHT = 0.115; // 11.5cm above tabletop (cleanly clears miniature houses/trees)
 const RING_RADIUS = 0.020;   // 2.0cm pinch ring radius
 const GRAB_RADIUS = 0.068;   // 6.8cm comfortable hand/controller grab radius
+
+const _qTmpPos = new THREE.Vector3();
+const _qCamPos = new THREE.Vector3();
+const _qCamQuat = new THREE.Quaternion();
+const _qRight = new THREE.Vector3();
+const _qArenaQuat = new THREE.Quaternion();
+const _qArenaScale = new THREE.Vector3();
+const _qDummy = new THREE.Object3D();
 
 export class HandlePlanner {
   constructor(arenaRoot, world) {
@@ -41,11 +50,73 @@ export class HandlePlanner {
 
     this.activePull = null;
     this._dragGhost = null;
+
+    // Floating 2x3 non-Move quick-action cluster beside the selected robot's handle
+    this.quickGroup = new THREE.Group();
+    this.quickGroup.visible = false;
+    this.group.add(this.quickGroup);
+    this.quickButtons = [];
+    this.quickBtnMap = new Map();
+    this.quickHoverId = null;
+    this._buildQuickActions();
+  }
+
+  _buildQuickActions() {
+    const pw = 0.132;
+    const ph = 0.100;
+    const plate = new THREE.Mesh(
+      new THREE.BoxGeometry(pw, ph, 0.006),
+      new THREE.MeshLambertMaterial({ color: 0x09111f, transparent: true, opacity: 0.92 })
+    );
+    plate.position.set(0, 0, -0.002);
+    this.quickGroup.add(plate);
+
+    const border = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(pw + 0.003, ph + 0.003, 0.008)),
+      new THREE.LineBasicMaterial({ color: 0x00e5a8, transparent: true, opacity: 0.78 })
+    );
+    border.position.copy(plate.position);
+    this.quickGroup.add(border);
+
+    const defs = [
+      { id: 'fire', label: 'FIRE', sub: 'TARGET', accent: '#ff7043', x: -0.031, y: 0.031 },
+      { id: 'stance', label: 'CROUCH', sub: 'STANCE', accent: '#ffa726', x: 0.031, y: 0.031 },
+      { id: 'shield', label: 'WAIT', sub: '+2.0s', accent: '#42a5f5', x: -0.031, y: 0.0 },
+      { id: 'watch', label: 'WATCH', sub: 'GUARD', accent: '#ba68c8', x: 0.031, y: 0.0 },
+      { id: 'undo', label: 'UNDO', sub: 'LAST', accent: '#ffb300', x: -0.031, y: -0.031 },
+      { id: 'clear', label: 'CLEAR', sub: 'ALL', accent: '#ef5350', x: 0.031, y: -0.031 },
+    ];
+    for (const d of defs) {
+      const btn = createKeycap3D({
+        id: d.id,
+        w: 0.056,
+        h: 0.028,
+        depth: 0.009,
+        label: d.label,
+        sub: d.sub,
+        accent: d.accent,
+        texW: 192,
+        texH: 96,
+      });
+      btn.group.position.set(d.x, d.y, 0.003);
+      this.quickGroup.add(btn.group);
+      this.quickButtons.push(btn);
+      this.quickBtnMap.set(d.id, btn);
+    }
+  }
+
+  _updateQuickBtn(id, patch) {
+    const btn = this.quickBtnMap.get(id);
+    if (!btn) return;
+    Object.assign(btn, patch);
+    btn.hovered = this.quickHoverId === id;
+    paintKeycap(btn);
   }
 
   setVisible(on) {
     this.group.visible = on;
     if (!on) {
+      this.quickGroup.visible = false;
       this.elasticString.visible = false;
       this._hideDragGhost();
       for (const g of this.waypointGhosts.values()) g.rig.root.visible = false;
@@ -125,8 +196,11 @@ export class HandlePlanner {
     return g;
   }
 
-  syncHandles(sim, viewerTeam, selectedId, activeGrabRobotId = null, time = 0) {
-    if (!sim || !this.group.visible) return;
+  syncHandles(sim, viewerTeam, selectedId, activeGrabRobotId = null, time = 0, activeCam = null, tool = 'move') {
+    if (!sim || !this.group.visible) {
+      this.quickGroup.visible = false;
+      return;
+    }
     const mine = sim.robots.filter(r => r.alive && r.team === viewerTeam && !r.autonomous);
     const validIds = new Set(mine.map(r => r.id));
 
@@ -219,6 +293,119 @@ export class HandlePlanner {
 
       void s;
     }
+
+    // Floating quick-action buttons beside the selected robot's vertical handle (hidden while pulling)
+    const selBot = selectedId != null ? sim.entity(selectedId) : null;
+    const selHandle = selectedId != null ? this.handles.get(selectedId) : null;
+    if (selBot && selBot.alive && selBot.team === viewerTeam && selHandle && !activeGrabRobotId) {
+      const tl = projectTimeline(selBot, selBot.orders, sim.turnTime);
+      const remTime = Math.max(0, sim.turnTime - tl.total);
+      const canAct = remTime > 0.12;
+      const hasOrders = (selBot.orders?.length || 0) > 0;
+      const stanceLabel = tl.final?.stance === 'crouch' ? 'STAND' : 'CROUCH';
+
+      this._updateQuickBtn('fire', { active: tool === 'fire', disabled: !canAct });
+      this._updateQuickBtn('stance', { label: stanceLabel, disabled: !canAct });
+      this._updateQuickBtn('shield', { disabled: !canAct });
+      this._updateQuickBtn('watch', { active: tool === 'overwatch', disabled: !canAct });
+      this._updateQuickBtn('undo', { disabled: !hasOrders });
+      this._updateQuickBtn('clear', { disabled: !hasOrders });
+
+      this.group.updateMatrixWorld(true);
+      selHandle.headGroup.getWorldPosition(_qTmpPos);
+
+      const cam = activeCam?.cameras?.[0] || activeCam;
+      if (cam) {
+        cam.getWorldPosition(_qCamPos);
+        cam.getWorldQuaternion(_qCamQuat);
+        _qRight.set(1, 0, 0).applyQuaternion(_qCamQuat);
+        _qRight.y = 0;
+        if (_qRight.lengthSq() < 0.001) _qRight.set(1, 0, 0);
+        _qRight.normalize();
+      } else {
+        _qCamPos.set(0, 1.45, 0.9);
+        _qRight.set(1, 0, 0);
+      }
+
+      _qTmpPos.addScaledVector(_qRight, 0.135);
+      _qTmpPos.y += 0.015;
+      this.group.worldToLocal(_qTmpPos);
+      this.quickGroup.position.copy(_qTmpPos);
+
+      this.group.getWorldQuaternion(_qArenaQuat);
+      this.group.getWorldScale(_qArenaScale);
+      const invScale = 1 / Math.max(0.25, _qArenaScale.x);
+      this.quickGroup.scale.setScalar(invScale);
+
+      selHandle.headGroup.getWorldPosition(_qDummy.position);
+      _qDummy.position.addScaledVector(_qRight, 0.135);
+      _qDummy.position.y += 0.015;
+      _qDummy.lookAt(_qCamPos.x, _qCamPos.y - 0.02, _qCamPos.z);
+      this.quickGroup.quaternion.copy(_qArenaQuat).invert().multiply(_qDummy.quaternion);
+      this.quickGroup.visible = true;
+    } else {
+      this.quickGroup.visible = false;
+    }
+  }
+
+  triggerQuickPress(id) {
+    const btn = this.quickBtnMap.get(id);
+    if (btn) btn.pressAnim = 1;
+  }
+
+  setQuickHoverId(id) {
+    if (this.quickHoverId === id) return;
+    this.quickHoverId = id;
+    for (const btn of this.quickButtons) {
+      btn.hovered = btn.id === id;
+      paintKeycap(btn);
+    }
+  }
+
+  stepAnimations(dt) {
+    for (const btn of this.quickButtons) {
+      if (btn.pressAnim > 0) {
+        btn.pressAnim = Math.max(0, btn.pressAnim - dt * 6.5);
+      }
+      const pressDepth = btn.pressAnim * 0.0065;
+      const hoverLift = btn.hovered && !btn.disabled ? 0.0024 : 0;
+      btn.capMesh.position.z = btn.depth * 0.62 - pressDepth + hoverLift;
+    }
+  }
+
+  hitTestQuickActionPoint(worldPoint) {
+    if (!this.group.visible || !this.quickGroup.visible || !worldPoint) return null;
+    this.quickGroup.updateMatrixWorld(true);
+    let best = null;
+    let bestD = Infinity;
+    for (const btn of this.quickButtons) {
+      if (btn.disabled) continue;
+      _qTmpPos.copy(worldPoint);
+      btn.group.worldToLocal(_qTmpPos);
+      if (Math.abs(_qTmpPos.z) > 0.055) continue;
+      const dx = Math.abs(_qTmpPos.x);
+      const dy = Math.abs(_qTmpPos.y);
+      if (dx <= btn.w * 0.60 && dy <= btn.h * 0.70) {
+        const d = dx + dy * 1.3 + Math.abs(_qTmpPos.z) * 0.5;
+        if (d < bestD) {
+          bestD = d;
+          best = btn.id;
+        }
+      }
+    }
+    return best;
+  }
+
+  hitTestQuickActionRay(raycaster) {
+    if (!this.group.visible || !this.quickGroup.visible) return null;
+    const targets = [];
+    for (const btn of this.quickButtons) {
+      if (!btn.disabled) targets.push(btn.capMesh);
+    }
+    if (!targets.length) return null;
+    const hits = raycaster.intersectObjects(targets, false);
+    if (!hits.length) return null;
+    return { id: hits[0].object.userData.hudBtnId, distance: hits[0].distance, point: hits[0].point };
   }
 
   findHandleAtPoint(worldPoint) {
