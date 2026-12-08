@@ -61,7 +61,7 @@ export class HandlePlanner {
 
   _buildQuickActions() {
     const pw = 0.132;
-    const ph = 0.136;
+    const ph = 0.172;
     const plate = new THREE.Mesh(
       new THREE.BoxGeometry(pw, ph, 0.006),
       new THREE.MeshLambertMaterial({ color: 0x09111f, transparent: true, opacity: 0.92 })
@@ -76,14 +76,30 @@ export class HandlePlanner {
     border.position.copy(plate.position);
     this.quickGroup.add(border);
 
+    // Compact Turn Timeline Bar at top of floating robot mini menu
+    this.quickTlCanvas = document.createElement('canvas');
+    this.quickTlCanvas.width = 384;
+    this.quickTlCanvas.height = 100;
+    this.quickTlCtx = this.quickTlCanvas.getContext('2d');
+    this.quickTlTex = new THREE.CanvasTexture(this.quickTlCanvas);
+    this.quickTlTex.colorSpace = THREE.SRGBColorSpace;
+    this.quickTlTex.anisotropy = 4;
+    this.lastQuickTlSig = '';
+    const tlMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.120, 0.032),
+      new THREE.MeshBasicMaterial({ map: this.quickTlTex })
+    );
+    tlMesh.position.set(0, 0.066, 0.003);
+    this.quickGroup.add(tlMesh);
+
     const defs = [
-      { id: 'fire', label: 'FIRE', sub: 'TARGET', accent: '#ff7043', x: -0.031, y: 0.048, w: 0.056, h: 0.028, texW: 192, texH: 96 },
-      { id: 'stance', label: 'CROUCH', sub: 'STANCE', accent: '#ffa726', x: 0.031, y: 0.048, w: 0.056, h: 0.028, texW: 192, texH: 96 },
-      { id: 'shield', label: 'WAIT', sub: '+2.0s', accent: '#42a5f5', x: -0.031, y: 0.017, w: 0.056, h: 0.028, texW: 192, texH: 96 },
-      { id: 'watch', label: 'WATCH', sub: 'GUARD', accent: '#ba68c8', x: 0.031, y: 0.017, w: 0.056, h: 0.028, texW: 192, texH: 96 },
-      { id: 'undo', label: 'UNDO', sub: 'LAST', accent: '#ffb300', x: -0.031, y: -0.014, w: 0.056, h: 0.028, texW: 192, texH: 96 },
-      { id: 'clear', label: 'CLEAR', sub: 'ALL', accent: '#ef5350', x: 0.031, y: -0.014, w: 0.056, h: 0.028, texW: 192, texH: 96 },
-      { id: 'execute', label: 'EXECUTE ▸', sub: 'RUN TURN', accent: '#28d17c', x: 0, y: -0.048, w: 0.118, h: 0.030, texW: 256, texH: 96 },
+      { id: 'fire', label: 'FIRE', sub: 'TARGET', accent: '#ff7043', x: -0.031, y: 0.030, w: 0.056, h: 0.028, texW: 192, texH: 96 },
+      { id: 'stance', label: 'CROUCH', sub: 'STANCE', accent: '#ffa726', x: 0.031, y: 0.030, w: 0.056, h: 0.028, texW: 192, texH: 96 },
+      { id: 'shield', label: 'WAIT', sub: '+2.0s', accent: '#42a5f5', x: -0.031, y: -0.001, w: 0.056, h: 0.028, texW: 192, texH: 96 },
+      { id: 'watch', label: 'WATCH', sub: 'GUARD', accent: '#ba68c8', x: 0.031, y: -0.001, w: 0.056, h: 0.028, texW: 192, texH: 96 },
+      { id: 'undo', label: 'UNDO', sub: 'LAST', accent: '#ffb300', x: -0.031, y: -0.032, w: 0.056, h: 0.028, texW: 192, texH: 96 },
+      { id: 'clear', label: 'CLEAR', sub: 'ALL', accent: '#ef5350', x: 0.031, y: -0.032, w: 0.056, h: 0.028, texW: 192, texH: 96 },
+      { id: 'execute', label: 'EXECUTE ▸', sub: 'RUN TURN', accent: '#28d17c', x: 0, y: -0.066, w: 0.118, h: 0.030, texW: 256, texH: 96 },
     ];
     for (const d of defs) {
       const btn = createKeycap3D({
@@ -102,6 +118,93 @@ export class HandlePlanner {
       this.quickButtons.push(btn);
       this.quickBtnMap.set(d.id, btn);
     }
+  }
+
+  _paintQuickTimeline(bot, tl, turnTime) {
+    const ctx = this.quickTlCtx;
+    const W = this.quickTlCanvas.width;
+    const H = this.quickTlCanvas.height;
+    const rem = Math.max(0, turnTime - (tl?.total || 0));
+    const isFull = rem <= 0.12;
+
+    ctx.fillStyle = '#0c182b';
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = isFull ? '#f59e0b' : '#2e507d';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(1.5, 1.5, W - 3, H - 3);
+
+    // Top line: unit name + remaining turn seconds
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.font = '800 22px Inter, system-ui, sans-serif';
+    ctx.fillStyle = '#e6f3ff';
+    ctx.fillText(bot.name.toUpperCase(), 12, 22);
+
+    ctx.textAlign = 'right';
+    ctx.font = '800 21px Inter, system-ui, sans-serif';
+    ctx.fillStyle = isFull ? '#ffb74d' : '#58f2ff';
+    ctx.fillText(isFull ? `FULL (${turnTime}s)` : `${rem.toFixed(1)}s / ${turnTime}s`, W - 12, 22);
+
+    // Timeline bar
+    const barX = 10;
+    const barY = 42;
+    const barW = W - 20;
+    const barH = 44;
+    ctx.fillStyle = '#060c17';
+    ctx.fillRect(barX, barY, barW, barH);
+    ctx.strokeStyle = isFull ? '#f59e0b' : '#243a5a';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(barX, barY, barW, barH);
+
+    const usableW = barW - 4;
+    if (turnTime > 0) {
+      const segColors = {
+        move: '#00c8ff',
+        fire: '#ff4d2e',
+        stance: '#f59e0b',
+        wait: '#3b82f6',
+        overwatch: '#c044ff',
+      };
+      const segShort = {
+        move: 'MV',
+        fire: 'FIRE',
+        stance: 'STN',
+        wait: 'WAIT',
+        overwatch: 'WCH',
+      };
+      for (const seg of (tl?.segs || [])) {
+        const type = seg.order?.type;
+        const dur = Math.max(0, seg.end - seg.start);
+        const startRatio = THREE.MathUtils.clamp(seg.start / turnTime, 0, 1);
+        const endRatio = THREE.MathUtils.clamp(seg.end / turnTime, 0, 1);
+        const sx = barX + 2 + startRatio * usableW;
+        const sw = Math.max(4, (endRatio - startRatio) * usableW - 2);
+        if (sx < barX + usableW && sw > 1) {
+          ctx.fillStyle = segColors[type] || '#64b5f6';
+          ctx.fillRect(sx, barY + 3, Math.min(sw, barX + usableW - sx), barH - 6);
+          const lbl = segShort[type] || '';
+          if (lbl && sw >= 30) {
+            ctx.textAlign = 'center';
+            ctx.font = '900 17px Inter, system-ui, sans-serif';
+            ctx.fillStyle = '#06101c';
+            const textStr = sw >= 78 ? `${lbl} ${dur.toFixed(1)}s` : lbl;
+            ctx.fillText(textStr, sx + Math.min(sw, barX + usableW - sx) * 0.5, barY + barH * 0.44);
+          }
+        }
+      }
+
+      const stepSec = turnTime <= 6 ? 1 : 2;
+      ctx.font = '700 13px monospace';
+      ctx.textAlign = 'center';
+      for (let s = stepSec; s < turnTime; s += stepSec) {
+        const tx = barX + 2 + (s / turnTime) * usableW;
+        ctx.fillStyle = 'rgba(255,255,255,0.45)';
+        ctx.fillRect(tx, barY + 2, 1.5, 10);
+        ctx.fillStyle = 'rgba(220,238,255,0.78)';
+        ctx.fillText(`${s}s`, tx, barY + barH - 8);
+      }
+    }
+    this.quickTlTex.needsUpdate = true;
   }
 
   _updateQuickBtn(id, patch) {
@@ -317,6 +420,12 @@ export class HandlePlanner {
         sub: hasNextHuman ? 'NEXT PLAYER' : (queuedOrders > 0 ? `${queuedOrders} READY` : 'RUN TURN'),
         disabled: false,
       });
+
+      const tlSig = `${selBot.id}|${Math.ceil(selBot.hp)}|${sim.turnTime}|${tl.total.toFixed(2)}|${(selBot.orders || []).map(o => o.type).join(',')}`;
+      if (tlSig !== this.lastQuickTlSig) {
+        this.lastQuickTlSig = tlSig;
+        this._paintQuickTimeline(selBot, tl, sim.turnTime);
+      }
 
       this.group.updateMatrixWorld(true);
       selHandle.headGroup.getWorldPosition(_qTmpPos);

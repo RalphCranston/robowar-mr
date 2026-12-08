@@ -2246,37 +2246,61 @@ export class World {
     shieldGroup.traverse(c => { c.userData.isUiIndicator = true; });
     rig.root.add(shieldGroup);
 
-    // 3D Floating Health Bar (billboarded in MR mode)
+    // 3D Floating Health Bar (single opaque billboarded CanvasTexture in MR mode)
     const hpBarGroup = new THREE.Group();
     hpBarGroup.position.set(0, CLASSES[r.cls].height + 0.48, 0);
     hpBarGroup.userData.isUiIndicator = true;
-    const hpFrame = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.98, 0.175),
-      new THREE.MeshBasicMaterial({ color: 0xb8e6ff, transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide })
+    const hpCanvas = document.createElement('canvas');
+    hpCanvas.width = 160;
+    hpCanvas.height = 32;
+    const hpCtx = hpCanvas.getContext('2d');
+    const hpTex = new THREE.CanvasTexture(hpCanvas);
+    hpTex.colorSpace = THREE.SRGBColorSpace;
+    const hpPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.96, 0.19),
+      new THREE.MeshBasicMaterial({ map: hpTex, side: THREE.DoubleSide })
     );
-    hpFrame.renderOrder = 7;
-    hpBarGroup.add(hpFrame);
-    const hpBg = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.94, 0.145),
-      new THREE.MeshBasicMaterial({ color: 0x0d1a2e, transparent: true, opacity: 0.94, depthWrite: false, side: THREE.DoubleSide })
-    );
-    hpBg.position.z = 0.006;
-    hpBg.renderOrder = 8;
-    hpBarGroup.add(hpBg);
-    const hpFill = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.86, 0.095),
-      new THREE.MeshBasicMaterial({ color: 0x39ff88, depthWrite: false, side: THREE.DoubleSide })
-    );
-    hpFill.position.z = 0.014;
-    hpFill.renderOrder = 9;
-    hpBarGroup.add(hpFill);
+    hpBarGroup.add(hpPlane);
     hpBarGroup.visible = this.mrMode;
     rig.root.add(hpBarGroup);
 
-    v = { rig, root: rig.root, ring, dir, sel, selInner, selOuter, selArrow, shield: shieldGroup, shieldDome, shieldLattice, hpBarGroup, hpFill, r, wreck: false, lastHp: r.hp, stepPh: 0, flashPhase: Math.random() * Math.PI * 2, flashMats: null };
+    v = { rig, root: rig.root, ring, dir, sel, selInner, selOuter, selArrow, shield: shieldGroup, shieldDome, shieldLattice, hpBarGroup, hpCanvas, hpCtx, hpTex, lastHpSig: '', r, wreck: false, lastHp: r.hp, stepPh: 0, flashPhase: Math.random() * Math.PI * 2, flashMats: null };
+    this._paintRobotHpBar(v, r.hp, r.maxHp);
     this.worldRoot.add(rig.root);
     this.robotViews.set(r.id, v);
     return v;
+  }
+
+  _paintRobotHpBar(v, hp, maxHp) {
+    const ctx = v.hpCtx;
+    const W = v.hpCanvas.width;
+    const H = v.hpCanvas.height;
+    const frac = THREE.MathUtils.clamp(hp / Math.max(1, maxHp), 0, 1);
+
+    ctx.fillStyle = '#0c1829';
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = '#b8e6ff';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(1.5, 1.5, W - 3, H - 3);
+
+    const pad = 4;
+    const trackW = W - pad * 2;
+    const trackH = H - pad * 2;
+    if (frac > 0) {
+      ctx.fillStyle = frac > 0.6 ? '#39ff88' : frac > 0.3 ? '#ffd233' : '#ff3b3b';
+      ctx.fillRect(pad, pad, Math.max(4, Math.round(trackW * frac)), trackH);
+    }
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 18px Inter, system-ui, sans-serif';
+    const hpStr = `${Math.max(0, Math.ceil(hp))}`;
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#060c16';
+    ctx.strokeText(hpStr, W / 2, H / 2 + 1);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(hpStr, W / 2, H / 2 + 1);
+    v.hpTex.needsUpdate = true;
   }
 
   // Contained miniature tabletop base slab for Mixed Reality (never spills past the board footprint)
@@ -3310,10 +3334,11 @@ export class World {
         const showHp = this.mrMode && visible && !(isCamoElectro && isEnemyViewer);
         v.hpBarGroup.visible = showHp;
         if (showHp) {
-          const frac = THREE.MathUtils.clamp(r.hp / Math.max(1, r.maxHp), 0, 1);
-          v.hpFill.scale.x = Math.max(0.001, frac);
-          v.hpFill.position.x = -0.43 * (1 - frac);
-          v.hpFill.material.color.setHex(frac > 0.6 ? 0x39ff88 : frac > 0.3 ? 0xffd233 : 0xff3b3b);
+          const hpSig = `${Math.ceil(r.hp)}/${Math.ceil(r.maxHp)}`;
+          if (hpSig !== v.lastHpSig) {
+            v.lastHpSig = hpSig;
+            this._paintRobotHpBar(v, r.hp, r.maxHp);
+          }
         }
       }
     }
