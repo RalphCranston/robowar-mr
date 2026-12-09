@@ -1049,7 +1049,12 @@ function handleHudButton(id) {
       if (phase === 'plan') { tool = 'move'; hintText = ''; audio.ui(); refreshPlan(); }
       break;
     case 'fire':
-      if (phase === 'plan' && r) { tool = 'fire'; hintText = 'POINT AT ENEMY OR TILE TO FIRE'; audio.ui(); refreshPlan(); }
+      if (phase === 'plan' && r) {
+        tool = 'fire';
+        hintText = r.cls === 'grenadier' ? 'POINT TARGET FOR GRENADE' : 'POINT DIRECTION ON MAP TO FIRE';
+        audio.ui();
+        refreshPlan();
+      }
       break;
     case 'stance':
       if (phase === 'plan' && r) {
@@ -1315,11 +1320,12 @@ function previewTargetingAtWorldPoint(worldPoint) {
   const r = selRobot();
   if (!r) return;
   const st = endState(r);
-  const targetEnt = pickRobotNearWorldPoint(worldPoint);
+  const isGrenadeFire = tool === 'fire' && r.cls === 'grenadier';
+  const targetEnt = isGrenadeFire ? pickRobotNearWorldPoint(worldPoint) : null;
   const enemy = targetEnt && targetEnt.team !== viewerTeam ? targetEnt : null;
   const fx = enemy ? enemy.x : simPt.x;
   const fy = enemy ? enemy.y : simPt.y;
-  world.setHoverTile(tx, ty, tool === 'fire' ? 0xff4444 : 0xffd84a);
+  world.setHoverTile(tx, ty, tool === 'fire' ? (isGrenadeFire ? 0xff9933 : 0x33ff77) : 0xffd84a);
   world.drawTargetingPreview(r, st, fx, fy, enemy, tool);
 }
 
@@ -1422,20 +1428,36 @@ function commitMapPointAction(worldPoint) {
   }
 
   if (tool === 'fire') {
-    const enemy = nearBot && nearBot.team !== viewerTeam ? nearBot : null;
-    const fx = enemy ? enemy.x : simPt.x;
-    const fy = enemy ? enemy.y : simPt.y;
     if (r.cls === 'grenadier') {
+      const enemy = nearBot && nearBot.team !== viewerTeam ? nearBot : null;
+      const fx = enemy ? enemy.x : simPt.x;
+      const fy = enemy ? enemy.y : simPt.y;
       const check = world.drawTargetingPreview(r, st, fx, fy, enemy, 'fire');
       if (!check || !check.clear || !check.inRange) {
         audio.ui('bad');
         hintText = !check?.inRange ? 'GRENADE OUT OF RANGE' : 'GRENADE ARC BLOCKED';
         return true;
       }
+      const ok = enemy
+        ? addOrder({ type: 'fire', tx: enemy.x, ty: enemy.y, targetId: enemy.id })
+        : addOrder({ type: 'fire', tx: simPt.x, ty: simPt.y });
+      if (ok && remainingTime(r) > 0.05) {
+        tool = 'fire';
+        hintText = 'FIRE QUEUED — AIM AGAIN OR PICK MOVE';
+      } else {
+        tool = 'move';
+      }
+      refreshPlan();
+      return true;
     }
-    const ok = enemy
-      ? addOrder({ type: 'fire', tx: enemy.x, ty: enemy.y, targetId: enemy.id })
-      : addOrder({ type: 'fire', tx: simPt.x, ty: simPt.y });
+
+    // All non-grenade weapons use directional cone aiming (like Watch): project target along aim angle
+    const ang = Math.atan2(simPt.y - st.y, simPt.x - st.x);
+    const check = world.drawTargetingPreview(r, st, simPt.x, simPt.y, null, 'fire');
+    const aimDist = Math.max(4.0, check?.dist || 12.0);
+    const txAim = st.x + Math.cos(ang) * aimDist;
+    const tyAim = st.y + Math.sin(ang) * aimDist;
+    const ok = addOrder({ type: 'fire', tx: txAim, ty: tyAim });
     if (ok && remainingTime(r) > 0.05) {
       tool = 'fire';
       hintText = 'FIRE QUEUED — AIM AGAIN OR PICK MOVE';
@@ -1930,7 +1952,7 @@ function updateHandsAndControllers(activeCam, dt) {
         } else if (_raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
           hitWorldPt = _hitPoint.clone();
 
-          if (tool === 'fire' && sim) {
+          if (tool === 'fire' && sim && selRobot()?.cls === 'grenadier') {
             const near = pickRobotNearWorldPoint(hitWorldPt);
             if (near && near.team !== viewerTeam) {
               const localEnemy = world.simToArenaLocal(near.x, near.y, 0.2);

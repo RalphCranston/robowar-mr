@@ -4089,7 +4089,7 @@ export class World {
           }
         } else if (o.type === 'fire') {
           const w = WEAPONS[CLASSES[r.cls].weapon];
-          const from = v3(s.from.x, s.from.y, muzzleZ(r));
+          const mz = s.from.stance === 'crouch' ? CLASSES[r.cls].height * 0.6 : CLASSES[r.cls].height * 0.72;
           if (w.kind === 'grenade') {
             const arc = checkGrenadeArc(sim.map, s.from.x, s.from.y, muzzleZ(r), o.tx, o.ty);
             const pts = arc.points.map(p => v3(p[0], p[1], Math.max(0.10, p[2])));
@@ -4100,33 +4100,30 @@ export class World {
             arcLine.computeLineDistances();
             arcLine.renderOrder = 5;
             this.overlay.add(arcLine);
-          } else {
-            const fireLine = new THREE.Line(
-              new THREE.BufferGeometry().setFromPoints([from, v3(o.tx, o.ty, 0.6)]),
-              new THREE.LineBasicMaterial({ color: 0xff3333, transparent: true, opacity: op * 0.92, depthWrite: false })
-            );
-            fireLine.renderOrder = 5;
-            this.overlay.add(fireLine);
-          }
-          const rOuter = w.radius || 0.42;
-          const rInner = w.radius ? w.radius * 0.92 : 0.30;
-          const reticle = new THREE.Mesh(
-            new THREE.RingGeometry(rInner, rOuter, 40),
-            new THREE.MeshBasicMaterial({ color: 0xff3333, transparent: true, opacity: op * (w.radius ? 0.72 : 0.95), depthWrite: false, side: THREE.DoubleSide })
-          );
-          reticle.rotation.x = -Math.PI / 2;
-          reticle.position.set(o.tx, 0.095, o.ty);
-          reticle.renderOrder = 5;
-          this.overlay.add(reticle);
 
-          const fillDisc = new THREE.Mesh(
-            new THREE.CircleGeometry(rInner, 36),
-            new THREE.MeshBasicMaterial({ color: 0xff3333, transparent: true, opacity: op * 0.22, depthWrite: false, side: THREE.DoubleSide })
-          );
-          fillDisc.rotation.x = -Math.PI / 2;
-          fillDisc.position.set(o.tx, 0.09, o.ty);
-          fillDisc.renderOrder = 5;
-          this.overlay.add(fillDisc);
+            const rOuter = w.radius || 0.42;
+            const rInner = w.radius ? w.radius * 0.92 : 0.30;
+            const reticle = new THREE.Mesh(
+              new THREE.RingGeometry(rInner, rOuter, 40),
+              new THREE.MeshBasicMaterial({ color: 0xff3333, transparent: true, opacity: op * (w.radius ? 0.72 : 0.95), depthWrite: false, side: THREE.DoubleSide })
+            );
+            reticle.rotation.x = -Math.PI / 2;
+            reticle.position.set(o.tx, 0.095, o.ty);
+            reticle.renderOrder = 5;
+            this.overlay.add(reticle);
+
+            const fillDisc = new THREE.Mesh(
+              new THREE.CircleGeometry(rInner, 36),
+              new THREE.MeshBasicMaterial({ color: 0xff3333, transparent: true, opacity: op * 0.22, depthWrite: false, side: THREE.DoubleSide })
+            );
+            fillDisc.rotation.x = -Math.PI / 2;
+            fillDisc.position.set(o.tx, 0.09, o.ty);
+            fillDisc.renderOrder = 5;
+            this.overlay.add(fillDisc);
+          } else {
+            const ang = Math.atan2(o.ty - s.from.y, o.tx - s.from.x);
+            this._addFireCone(this.overlay, s.from.x, s.from.y, mz, ang, w, s.from.stance, selected ? 0.85 : 0.45, 5);
+          }
         } else if (o.type === 'overwatch') {
           const w = WEAPONS[CLASSES[r.cls].weapon];
           const R = Math.min(w.range * 1.2, SIGHT_RANGE);
@@ -4228,6 +4225,92 @@ export class World {
     }
   }
 
+  _addFireCone(parentGroup, sx, sy, mz, ang, w, stance, opacityScale = 1.0, renderOrder = 6) {
+    if (!this.sim) return { hitDist: w.range, maxR: w.range };
+    const maxR = w.kind === 'bullet' ? w.range * 1.6 : w.range;
+    const spreadDeg = (w.spread || 1.2) * (stance === 'crouch' ? 0.65 : 1.0);
+    const halfAngle = THREE.MathUtils.clamp((spreadDeg * 1.9) * Math.PI / 180, 0.045, 0.20);
+    const steps = 14;
+    const yFill = 0.095;
+    const yLine = 0.11;
+
+    const rimPts = [];
+    for (let i = 0; i <= steps; i++) {
+      const a = ang - halfAngle + (2 * halfAngle * i) / steps;
+      const ex = sx + Math.cos(a) * maxR;
+      const ey = sy + Math.sin(a) * maxR;
+      const blk = this.sim.map.rayBlock(sx, sy, mz, ex, ey, mz, 0.05);
+      const dist = blk ? blk.t * maxR : maxR;
+      rimPts.push([sx + Math.cos(a) * dist, sy + Math.sin(a) * dist, dist]);
+    }
+
+    // Triangle fan geometry for raycast-clipped green cone fill
+    const verts = new Float32Array(steps * 9);
+    for (let i = 0; i < steps; i++) {
+      const p0 = rimPts[i];
+      const p1 = rimPts[i + 1];
+      const off = i * 9;
+      verts[off + 0] = sx;    verts[off + 1] = yFill; verts[off + 2] = sy;
+      verts[off + 3] = p0[0]; verts[off + 4] = yFill; verts[off + 5] = p0[1];
+      verts[off + 6] = p1[0]; verts[off + 7] = yFill; verts[off + 8] = p1[1];
+    }
+    const fanGeo = new THREE.BufferGeometry();
+    fanGeo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+    const fanMesh = new THREE.Mesh(
+      fanGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x2dff7a,
+        transparent: true,
+        opacity: 0.34 * opacityScale,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    fanMesh.renderOrder = renderOrder;
+    parentGroup.add(fanMesh);
+
+    // Crisp dashed green cone border
+    const edgePts = [v3(sx, sy, yLine)];
+    for (const p of rimPts) edgePts.push(v3(p[0], p[1], yLine));
+    edgePts.push(v3(sx, sy, yLine));
+    const border = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(edgePts),
+      new THREE.LineDashedMaterial({
+        color: 0x5cff9a,
+        dashSize: 0.25,
+        gapSize: 0.12,
+        transparent: true,
+        opacity: 0.95 * opacityScale,
+        depthWrite: false,
+      })
+    );
+    border.computeLineDistances();
+    border.renderOrder = renderOrder;
+    parentGroup.add(border);
+
+    // Center line along exact aim direction up to first blocker/max range
+    const cEx = sx + Math.cos(ang) * maxR;
+    const cEy = sy + Math.sin(ang) * maxR;
+    const cBlk = this.sim.map.rayBlock(sx, sy, mz, cEx, cEy, mz, 0.05);
+    const hitDist = cBlk ? cBlk.t * maxR : maxR;
+    const centerLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        v3(sx, sy, yLine + 0.005),
+        v3(sx + Math.cos(ang) * hitDist, sy + Math.sin(ang) * hitDist, yLine + 0.005),
+      ]),
+      new THREE.LineBasicMaterial({
+        color: 0xaaffcc,
+        transparent: true,
+        opacity: 0.70 * opacityScale,
+        depthWrite: false,
+      })
+    );
+    centerLine.renderOrder = renderOrder;
+    parentGroup.add(centerLine);
+
+    return { hitDist, maxR, halfAngle };
+  }
+
   drawTargetingPreview(r, st, tx, ty, targetEnt, tool) {
     this.clearTargeting();
     if (!r || !this.sim) return null;
@@ -4302,68 +4385,16 @@ export class World {
       };
     }
 
-    const blk = this.sim.map.rayBlock(st.x, st.y, mz, tx, ty, tz, 0.04);
-    if (!blk) {
-      const col = inRange ? 0x33ff77 : 0xffaa33;
-      const aimLine = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([v3(st.x, st.y, mz), v3(tx, ty, tz)]),
-        new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.95, depthWrite: false })
-      );
-      aimLine.renderOrder = 6;
-      this.targetGroup.add(aimLine);
-      const rad = w.radius || Math.max(0.32, Math.tan((w.spread || 1) * Math.PI / 180) * d);
-      const ret = new THREE.Mesh(
-        new THREE.RingGeometry(rad * 0.82, rad, 36),
-        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide })
-      );
-      ret.rotation.x = -Math.PI / 2; ret.position.set(tx, 0.10, ty);
-      ret.renderOrder = 6;
-      this.targetGroup.add(ret);
-
-      const retFill = new THREE.Mesh(
-        new THREE.CircleGeometry(rad * 0.82, 36),
-        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.25, depthWrite: false, side: THREE.DoubleSide })
-      );
-      retFill.rotation.x = -Math.PI / 2; retFill.position.set(tx, 0.095, ty);
-      retFill.renderOrder = 6;
-      this.targetGroup.add(retFill);
-      return { clear: true, blocker: null, dist: d, range: w.range, inRange };
-    } else {
-      const line1 = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([v3(st.x, st.y, mz), v3(blk.x, blk.y, blk.z)]),
-        new THREE.LineBasicMaterial({ color: 0xffaa33, transparent: true, opacity: 0.95, depthWrite: false })
-      );
-      line1.renderOrder = 6;
-      this.targetGroup.add(line1);
-      const blockedLine = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([v3(blk.x, blk.y, blk.z), v3(tx, ty, tz)]),
-        new THREE.LineDashedMaterial({ color: 0xff3333, dashSize: 0.16, gapSize: 0.12, transparent: true, opacity: 0.72, depthWrite: false })
-      );
-      blockedLine.computeLineDistances();
-      blockedLine.renderOrder = 6;
-      this.targetGroup.add(blockedLine);
-      const mark = new THREE.Mesh(
-        new THREE.RingGeometry(0.14, 0.24, 4),
-        new THREE.MeshBasicMaterial({ color: 0xff3333, side: THREE.DoubleSide, depthTest: false })
-      );
-      mark.position.set(blk.x, blk.z, blk.y);
-      if (this.mrMode) {
-        const camWorld = new THREE.Vector3();
-        this.camera.getWorldPosition(camWorld);
-        mark.lookAt(this.worldRoot.worldToLocal(camWorld));
-      } else {
-        mark.lookAt(this.camera.position);
-      }
-      mark.renderOrder = 7;
-      this.targetGroup.add(mark);
-      return {
-        clear: false,
-        blocker: blk.tile === TILE.WALL ? 'wall' : 'crate',
-        dist: d,
-        range: w.range,
-        inRange,
-      };
-    }
+    const ang = Math.atan2(ty - st.y, tx - st.x);
+    const coneInfo = this._addFireCone(this.targetGroup, st.x, st.y, mz, ang, w, st.stance, 1.0, 6);
+    return {
+      clear: true,
+      blocker: null,
+      dist: coneInfo.hitDist,
+      range: coneInfo.maxR,
+      inRange: true,
+      angle: ang,
+    };
   }
 
   drawAirStrikePreview(x, y, radius = AIRSTRIKE_RADIUS) {
