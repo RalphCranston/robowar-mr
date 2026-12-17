@@ -1590,6 +1590,40 @@ function buildOfficePlantMesh(bOrX, maybeY, maybeStyle) {
   return mesh;
 }
 
+function getOfficeCrateInfo(map, x, y) {
+  const idx = map.idx(x, y);
+  const kind = map.crateKind ? map.crateKind[idx] : CRATE_KIND.CRATE;
+  const rot = map.crateRot ? map.crateRot[idx] : 0;
+  const variant = map.variant[idx];
+  const groundType = map.getGround ? map.getGround(x, y) : -1;
+
+  let cacheKey;
+  if (kind === CRATE_KIND.CAR) {
+    const isWalnut = (variant % 2 === 0);
+    cacheKey = 'office_desk_' + (isWalnut ? 1 : 0);
+  } else if (kind === CRATE_KIND.BARRIER) {
+    if (groundType === GROUND.PLAZA) {
+      cacheKey = 'office_conf_table';
+    } else {
+      const isSlate = (variant % 2 !== 0);
+      cacheKey = 'office_cubicle_' + (isSlate ? 1 : 0);
+    }
+  } else {
+    const crateType = variant % 4;
+    if (crateType === 0) {
+      const isCharcoal = (variant % 8 >= 4);
+      cacheKey = 'office_filing_' + (isCharcoal ? 1 : 0);
+    } else if (crateType === 1) {
+      cacheKey = 'office_copier';
+    } else if (crateType === 2) {
+      cacheKey = 'office_cooler';
+    } else {
+      cacheKey = 'office_cafe_table';
+    }
+  }
+  return { kind, variant, rot, groundType, cacheKey };
+}
+
 function buildLowCoverMesh(theme, kind, variant, rot, defaultCrateMat, groundType = -1) {
   if (theme === 'office') {
     if (kind === CRATE_KIND.CAR) {
@@ -1896,6 +1930,96 @@ function getWaypointMaterial(color, opacity) {
   return mat;
 }
 
+const _basicMatPool = new Map();
+function _getBasicMat(color, opacity = 1.0, side = THREE.FrontSide, depthWrite = false) {
+  const c = typeof color === 'number' ? color : (color?.getHex ? color.getHex() : 0xffffff);
+  const op = typeof opacity === 'number' ? Number(opacity.toFixed(3)) : 1.0;
+  const key = `${c}|${op}|${side}|${depthWrite ? 1 : 0}`;
+  let m = _basicMatPool.get(key);
+  if (!m) {
+    m = new THREE.MeshBasicMaterial({
+      color: c,
+      transparent: op < 1.0,
+      opacity: op,
+      side,
+      depthWrite,
+    });
+    m.userData.sharedMat = true;
+    _basicMatPool.set(key, m);
+  }
+  return m;
+}
+
+const _lineMatPool = new Map();
+function _getLineMat(color, opacity = 1.0) {
+  const c = typeof color === 'number' ? color : (color?.getHex ? color.getHex() : 0xffffff);
+  const op = typeof opacity === 'number' ? Number(opacity.toFixed(3)) : 1.0;
+  const key = `${c}|${op}`;
+  let m = _lineMatPool.get(key);
+  if (!m) {
+    m = new THREE.LineBasicMaterial({
+      color: c,
+      transparent: op < 1.0,
+      opacity: op,
+      depthWrite: false,
+    });
+    m.userData.sharedMat = true;
+    _lineMatPool.set(key, m);
+  }
+  return m;
+}
+
+const _dashedMatPool = new Map();
+function _getDashedMat(color, dash = 0.25, gap = 0.12, opacity = 1.0) {
+  const c = typeof color === 'number' ? color : (color?.getHex ? color.getHex() : 0xffffff);
+  const d = typeof dash === 'number' ? Number(dash.toFixed(2)) : 0.25;
+  const g = typeof gap === 'number' ? Number(gap.toFixed(2)) : 0.12;
+  const op = typeof opacity === 'number' ? Number(opacity.toFixed(3)) : 1.0;
+  const key = `${c}|${d}|${g}|${op}`;
+  let m = _dashedMatPool.get(key);
+  if (!m) {
+    m = new THREE.LineDashedMaterial({
+      color: c,
+      dashSize: d,
+      gapSize: g,
+      transparent: op < 1.0,
+      opacity: op,
+      depthWrite: false,
+    });
+    m.userData.sharedMat = true;
+    _dashedMatPool.set(key, m);
+  }
+  return m;
+}
+
+const _ribbonMatPool = new Map();
+function _getRibbonMat(opacity = 0.95) {
+  const op = typeof opacity === 'number' ? Number(opacity.toFixed(3)) : 0.95;
+  const key = String(op);
+  let m = _ribbonMatPool.get(key);
+  if (!m) {
+    m = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: op,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    m.userData.sharedMat = true;
+    _ribbonMatPool.set(key, m);
+  }
+  return m;
+}
+
+let _sharedRobotRingGeo = null;
+function getSharedRobotRingGeo() {
+  if (!_sharedRobotRingGeo) {
+    _sharedRobotRingGeo = new THREE.RingGeometry(0.42, 0.52, 14);
+    _sharedRobotRingGeo.userData.shared = true;
+  }
+  return _sharedRobotRingGeo;
+}
+
 // ---------------------------------------------------------------------------
 // World Class
 // ---------------------------------------------------------------------------
@@ -1972,6 +2096,8 @@ export class World {
     this.streamRipples = [];
     this.occluders = [];
     this.officeWallBatches = null;
+    this.officeCrateBatches = null;
+    this.officePropBatches = null;
     this.perimeterInstanced = null;
     const WRoot = this.worldRoot;
     this.footprintGroup = new THREE.Group(); WRoot.add(this.footprintGroup);
@@ -2135,6 +2261,8 @@ export class World {
     this.airplanes = [];
     this.pitTiles.clear();
     this.officeWallBatches = null;
+    this.officeCrateBatches = null;
+    this.officePropBatches = null;
     this.perimeterInstanced = null;
     this.portalFields = [];
     this.flareEmitters = [];
@@ -2367,6 +2495,47 @@ export class World {
     // 8. Build Low Cover (Cars/Lanterns/Forklifts, Barriers/Fences/Blast Shields, Crates/Barrels)
     this.crateMat = new THREE.MeshStandardMaterial({ map: crateTexture(), roughness: 0.65, metalness: 0.2 });
     this.crateViews = new Map();
+    if (theme === 'office') {
+      const crateGroups = new Map();
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          if (map.get(x, y) === TILE.CRATE) {
+            const info = getOfficeCrateInfo(map, x, y);
+            const geo = _officeMergedGeoCache.get(info.cacheKey) || buildLowCoverMesh('office', info.kind, info.variant, 0, null, info.groundType).g.geometry;
+            if (!crateGroups.has(info.cacheKey)) {
+              crateGroups.set(info.cacheKey, { geo, list: [] });
+            }
+            crateGroups.get(info.cacheKey).list.push({ x, y, rot: info.rot });
+          }
+        }
+      }
+      this.officeCrateBatches = [];
+      const tileToBatch = new Map();
+      this.officeCrateBatches.tileToBatch = tileToBatch;
+      const whiteCol = new THREE.Color(0xffffff);
+      const m4 = new THREE.Matrix4();
+      let batchIdx = 0;
+      for (const { geo, list } of crateGroups.values()) {
+        const count = list.length;
+        const instMesh = new THREE.InstancedMesh(geo, _officeVertexMat, count);
+        instMesh.castShadow = true;
+        instMesh.receiveShadow = true;
+        for (let i = 0; i < count; i++) {
+          const item = list[i];
+          m4.identity();
+          if (item.rot === 1) m4.makeRotationY(Math.PI / 2);
+          m4.setPosition(item.x + 0.5, 0, item.y + 0.5);
+          instMesh.setMatrixAt(i, m4);
+          instMesh.setColorAt(i, whiteCol);
+          tileToBatch.set(`${item.x},${item.y}`, { batchIdx, instanceIdx: i, x: item.x, y: item.y });
+        }
+        instMesh.instanceMatrix.needsUpdate = true;
+        if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
+        this.mapGroup.add(instMesh);
+        this.officeCrateBatches.push(instMesh);
+        batchIdx++;
+      }
+    }
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
         if (map.get(x, y) === TILE.CRATE) this.addCrate(x, y);
@@ -2464,6 +2633,12 @@ export class World {
       skipSet.add(this.officeWallBatches.drywall);
       skipSet.add(this.officeWallBatches.baseboard);
       skipSet.add(this.officeWallBatches.topCap);
+    }
+    if (this.officeCrateBatches) {
+      for (const m of this.officeCrateBatches) skipSet.add(m);
+    }
+    if (this.officePropBatches) {
+      for (const m of this.officePropBatches) skipSet.add(m);
     }
     if (this.perimeterInstanced) {
       for (const m of this.perimeterInstanced.meshes) skipSet.add(m);
@@ -2590,17 +2765,16 @@ export class World {
       rig.revealed = !!r.revealed;
       poseRobot(rig, 0, false, 0);
     }
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.42, 0.52, 24),
-      new THREE.MeshBasicMaterial({ color: t.color, transparent: true, opacity: 0.85, depthWrite: false })
-    );
+    const ringMat = _getBasicMat(t.color, 0.85, THREE.FrontSide, false);
+    const ring = new THREE.Mesh(getSharedRobotRingGeo(), ringMat);
+    ring.userData.shared = true;
     ring.rotation.x = -Math.PI / 2; ring.position.y = 0.025;
     rig.root.add(ring);
 
-    if (this.mrMode) {
+    if (!this.mrMode) {
       const contactShadow = new THREE.Mesh(
         new THREE.CircleGeometry(0.46, 16),
-        new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.34, depthWrite: false })
+        _getBasicMat(0x000000, 0.34, THREE.FrontSide, false)
       );
       contactShadow.rotation.x = -Math.PI / 2;
       contactShadow.position.y = 0.014;
@@ -2609,7 +2783,7 @@ export class World {
 
     const dir = new THREE.Mesh(
       new THREE.CircleGeometry(0.14, 3),
-      new THREE.MeshBasicMaterial({ color: t.color, transparent: true, opacity: 0.95, depthWrite: false })
+      _getBasicMat(t.color, 0.95, THREE.FrontSide, false)
     );
     dir.rotation.x = -Math.PI / 2; dir.position.set(0.48, 0.028, 0);
     rig.body.add(dir);
@@ -3442,6 +3616,7 @@ export class World {
     const theme = map.theme || 'suburbs';
     const covered = new Uint8Array(W * H);
     const officeDrywallTiles = [];
+    const officePropItems = [];
 
     for (const b of map.buildings) {
       if (b.kind === 'compound_wall') {
@@ -3518,10 +3693,12 @@ export class World {
 
         // Theme 4: Office Floor
         case 'office_vending':
-          meshGroup = buildOfficeVendingMesh(b);
-          break;
         case 'office_plant':
-          meshGroup = buildOfficePlantMesh(b);
+          if (theme === 'office') {
+            officePropItems.push(b);
+            break;
+          }
+          meshGroup = (b.kind === 'office_vending') ? buildOfficeVendingMesh(b) : buildOfficePlantMesh(b);
           break;
 
         default: meshGroup = buildSuburbHouseMesh(b); break;
@@ -3529,6 +3706,60 @@ export class World {
       if (meshGroup) {
         meshGroup.userData.tileRect = { x0: b.x, y0: b.y, x1: b.x + b.w - 1, y1: b.y + b.h - 1 };
         this.mapGroup.add(meshGroup);
+      }
+    }
+
+    if (theme === 'office' && officePropItems.length > 0) {
+      const propGroups = new Map();
+      for (const b of officePropItems) {
+        let cacheKey, geo;
+        if (b.kind === 'office_vending') {
+          const style = b.style || 0;
+          const isCyan = (style % 2 === 0);
+          cacheKey = 'office_vending_' + (isCyan ? 0 : 1);
+          geo = _officeMergedGeoCache.get(cacheKey) || buildOfficeVendingMesh(b).geometry;
+        } else {
+          const style = b.style || 0;
+          const isLightPot = (style % 2 === 0);
+          cacheKey = 'office_plant_' + (isLightPot ? 0 : 1);
+          geo = _officeMergedGeoCache.get(cacheKey) || buildOfficePlantMesh(b).geometry;
+        }
+        if (!propGroups.has(cacheKey)) {
+          propGroups.set(cacheKey, { geo, list: [] });
+        }
+        const px = b.x + (b.w ? b.w / 2 : 0.5);
+        const pz = b.y + (b.h ? b.h / 2 : 0.5);
+        const ry = (b.rot === 1) ? Math.PI / 2 : 0;
+        propGroups.get(cacheKey).list.push({ b, px, pz, ry });
+      }
+
+      this.officePropBatches = [];
+      const tileToBatch = new Map();
+      this.officePropBatches.tileToBatch = tileToBatch;
+      const m4 = new THREE.Matrix4();
+      let batchIdx = 0;
+      for (const { geo, list } of propGroups.values()) {
+        const count = list.length;
+        const instMesh = new THREE.InstancedMesh(geo, _officeVertexMat, count);
+        instMesh.castShadow = true;
+        instMesh.receiveShadow = true;
+        for (let i = 0; i < count; i++) {
+          const item = list[i];
+          m4.identity();
+          if (item.ry) m4.makeRotationY(item.ry);
+          m4.setPosition(item.px, 0, item.pz);
+          instMesh.setMatrixAt(i, m4);
+          const b = item.b;
+          for (let ty = b.y; ty < b.y + (b.h || 1); ty++) {
+            for (let tx = b.x; tx < b.x + (b.w || 1); tx++) {
+              tileToBatch.set(`${tx},${ty}`, { batchIdx, instanceIdx: i, x: tx, y: ty });
+            }
+          }
+        }
+        instMesh.instanceMatrix.needsUpdate = true;
+        this.mapGroup.add(instMesh);
+        this.officePropBatches.push(instMesh);
+        batchIdx++;
       }
     }
 
@@ -3849,6 +4080,7 @@ export class World {
   }
 
   addCrate(x, y) {
+    if (this.officeCrateBatches && this.officeCrateBatches.tileToBatch && this.officeCrateBatches.tileToBatch.has(x + ',' + y)) return;
     const map = this.sim.map;
     const idx = map.idx(x, y);
     const kind = map.crateKind ? map.crateKind[idx] : CRATE_KIND.CRATE;
@@ -3864,6 +4096,29 @@ export class World {
 
   rebuildCrates() {
     const map = this.sim.map;
+    if (this.officeCrateBatches && this.officeCrateBatches.tileToBatch) {
+      const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+      const tmpColor = new THREE.Color();
+      const updatedBatches = new Set();
+      for (const [k, entry] of this.officeCrateBatches.tileToBatch) {
+        const [x, y] = k.split(',').map(Number);
+        const instMesh = this.officeCrateBatches[entry.batchIdx];
+        if (!instMesh) continue;
+        if (map.get(x, y) !== TILE.CRATE) {
+          instMesh.setMatrixAt(entry.instanceIdx, zeroMat);
+          instMesh.instanceMatrix.needsUpdate = true;
+        } else {
+          const f = Math.max(0, map.crateHp[map.idx(x, y)] / CRATE_HP);
+          tmpColor.setScalar(0.45 + 0.55 * f);
+          instMesh.setColorAt(entry.instanceIdx, tmpColor);
+          updatedBatches.add(instMesh);
+        }
+      }
+      for (const b of updatedBatches) {
+        if (b.instanceColor) b.instanceColor.needsUpdate = true;
+      }
+    }
+
     for (const [k, v] of this.crateViews) {
       const [x, y] = k.split(',').map(Number);
       if (map.get(x, y) !== TILE.CRATE) {
@@ -3874,8 +4129,10 @@ export class World {
     for (let y = 0; y < map.h; y++) {
       for (let x = 0; x < map.w; x++) {
         if (map.get(x, y) === TILE.CRATE) {
+          if (this.officeCrateBatches && this.officeCrateBatches.tileToBatch && this.officeCrateBatches.tileToBatch.has(x + ',' + y)) continue;
           if (!this.crateViews.has(x + ',' + y)) this.addCrate(x, y);
           const v = this.crateViews.get(x + ',' + y);
+          if (!v) continue;
           const f = map.crateHp[map.idx(x, y)] / CRATE_HP;
           if (v.m && v.m.material && !Array.isArray(v.m.material)) {
             if (!v.m.userData.uniqueMat) {
@@ -4597,70 +4854,110 @@ export class World {
   }
 
   createPathRibbon(pts2d, coreColor, borderColor = 0x03060c, width = 0.16, y = 0.092, opacity = 0.95, showChevrons = true) {
-    const group = new THREE.Group();
-    if (!pts2d || pts2d.length < 2) return group;
-    const borderMat = new THREE.MeshBasicMaterial({
-      color: borderColor,
-      transparent: true,
-      opacity: Math.min(1, opacity * 0.9),
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: coreColor,
-      transparent: true,
-      opacity,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const chevMat = new THREE.MeshBasicMaterial({
-      color: 0xfff59d,
-      transparent: true,
-      opacity: Math.min(1, opacity * 0.92),
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
+    if (!pts2d || pts2d.length < 2) return new THREE.Group();
 
+    const cBorder = new THREE.Color(borderColor);
+    const cCore = new THREE.Color(coreColor);
+    const cChev = new THREE.Color(0xfff59d);
+
+    const positions = [];
+    const colors = [];
+
+    const pushV = (vx, vy, vz, cr, cg, cb) => {
+      positions.push(vx, vy, vz);
+      colors.push(cr, cg, cb);
+    };
+
+    const pushQuad = (p0, p1, p2, p3, cr, cg, cb) => {
+      pushV(p0[0], p0[1], p0[2], cr, cg, cb);
+      pushV(p1[0], p1[1], p1[2], cr, cg, cb);
+      pushV(p2[0], p2[1], p2[2], cr, cg, cb);
+
+      pushV(p0[0], p0[1], p0[2], cr, cg, cb);
+      pushV(p2[0], p2[1], p2[2], cr, cg, cb);
+      pushV(p3[0], p3[1], p3[2], cr, cg, cb);
+    };
+
+    // 1. Border quads at y
     for (let i = 0; i < pts2d.length - 1; i++) {
       const [x0, y0] = pts2d[i];
       const [x1, y1] = pts2d[i + 1];
       const dx = x1 - x0, dy = y1 - y0;
       const len = Math.hypot(dx, dy);
       if (len < 1e-3) continue;
-      const ang = Math.atan2(dy, dx);
+      const ux = dx / len, uy = dy / len;
+      const nx = -uy, ny = ux;
       const mx = (x0 + x1) * 0.5, my = (y0 + y1) * 0.5;
 
-      const borderSeg = new THREE.Mesh(
-        new THREE.PlaneGeometry(len + width * 0.85, width * 1.9),
-        borderMat
-      );
-      borderSeg.rotation.x = -Math.PI / 2;
-      borderSeg.rotation.z = -ang;
-      borderSeg.position.set(mx, y - 0.004, my);
-      borderSeg.renderOrder = 5;
-      group.add(borderSeg);
+      const hl = (len + width * 0.85) * 0.5;
+      const hw = (width * 1.9) * 0.5;
 
-      const coreSeg = new THREE.Mesh(
-        new THREE.PlaneGeometry(len + width * 0.35, width),
-        coreMat
-      );
-      coreSeg.rotation.x = -Math.PI / 2;
-      coreSeg.rotation.z = -ang;
-      coreSeg.position.set(mx, y, my);
-      coreSeg.renderOrder = 6;
-      group.add(coreSeg);
+      const c0 = [mx - ux * hl - nx * hw, y, my - uy * hl - ny * hw];
+      const c1 = [mx + ux * hl - nx * hw, y, my + uy * hl - ny * hw];
+      const c2 = [mx + ux * hl + nx * hw, y, my + uy * hl + ny * hw];
+      const c3 = [mx - ux * hl + nx * hw, y, my - uy * hl - ny * hw];
 
-      if (showChevrons && (i % 2 === 0) && len >= 0.7) {
+      pushQuad(c0, c1, c2, c3, cBorder.r, cBorder.g, cBorder.b);
+    }
+
+    // 2. Core quads at y + 0.002
+    for (let i = 0; i < pts2d.length - 1; i++) {
+      const [x0, y0] = pts2d[i];
+      const [x1, y1] = pts2d[i + 1];
+      const dx = x1 - x0, dy = y1 - y0;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-3) continue;
+      const ux = dx / len, uy = dy / len;
+      const nx = -uy, ny = ux;
+      const mx = (x0 + x1) * 0.5, my = (y0 + y1) * 0.5;
+
+      const hl = (len + width * 0.35) * 0.5;
+      const hw = width * 0.5;
+      const yCore = y + 0.002;
+
+      const c0 = [mx - ux * hl - nx * hw, yCore, my - uy * hl - ny * hw];
+      const c1 = [mx + ux * hl - nx * hw, yCore, my + uy * hl - ny * hw];
+      const c2 = [mx + ux * hl + nx * hw, yCore, my + uy * hl + ny * hw];
+      const c3 = [mx - ux * hl + nx * hw, yCore, my - uy * hl - ny * hw];
+
+      pushQuad(c0, c1, c2, c3, cCore.r, cCore.g, cCore.b);
+    }
+
+    // 3. Chevron triangles at y + 0.004
+    if (showChevrons) {
+      for (let i = 0; i < pts2d.length - 1; i++) {
+        const [x0, y0] = pts2d[i];
+        const [x1, y1] = pts2d[i + 1];
+        const dx = x1 - x0, dy = y1 - y0;
+        const len = Math.hypot(dx, dy);
+        if (len < 0.7 || (i % 2 !== 0)) continue;
+        const ux = dx / len, uy = dy / len;
+        const nx = -uy, ny = ux;
         const cx = x0 + dx * 0.55, cy = y0 + dy * 0.55;
-        const chev = new THREE.Mesh(new THREE.CircleGeometry(width * 0.36, 3), chevMat);
-        chev.rotation.x = -Math.PI / 2;
-        chev.rotation.z = -ang;
-        chev.position.set(cx, y + 0.004, cy);
-        chev.renderOrder = 6;
-        group.add(chev);
+        const r = width * 0.36;
+        const yChev = y + 0.004;
+
+        const t0 = [cx + ux * r, yChev, cy + uy * r];
+        const t1 = [cx - ux * (r * 0.5) + nx * (r * 0.866), yChev, cy - uy * (r * 0.5) + ny * (r * 0.866)];
+        const t2 = [cx - ux * (r * 0.5) - nx * (r * 0.866), yChev, cy - uy * (r * 0.5) - ny * (r * 0.866)];
+
+        pushV(t0[0], t0[1], t0[2], cChev.r, cChev.g, cChev.b);
+        pushV(t1[0], t1[1], t1[2], cChev.r, cChev.g, cChev.b);
+        pushV(t2[0], t2[1], t2[2], cChev.r, cChev.g, cChev.b);
       }
     }
-    return group;
+
+    if (positions.length === 0) return new THREE.Group();
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colors), 3));
+
+    const mat = _getRibbonMat(opacity);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.renderOrder = 6;
+    mesh.userData.sharedMat = true;
+    return mesh;
   }
 
   drawPlans(robots, sim, selectedId, turnTime, pendingAirStrike = null) {
@@ -4672,7 +4969,7 @@ export class World {
         const span = ELECTROBOT_RANGE * 2;
         const box = new THREE.LineSegments(
           new THREE.EdgesGeometry(new THREE.PlaneGeometry(span, span)),
-          new THREE.LineBasicMaterial({ color: 0x33ddff, transparent: true, opacity: 0.65, depthWrite: false })
+          _getLineMat(0x33ddff, 0.65)
         );
         box.rotation.x = -Math.PI / 2;
         box.position.set(r.x, 0.08, r.y);
@@ -5225,6 +5522,32 @@ export class World {
               const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
               for (const m of this.perimeterInstanced.meshes) {
                 m.setMatrixAt(idx, zeroMat);
+                m.instanceMatrix.needsUpdate = true;
+              }
+            }
+          }
+
+          // Hide collapsed office crates
+          if (this.officeCrateBatches && this.officeCrateBatches.tileToBatch) {
+            const entry = this.officeCrateBatches.tileToBatch.get(x + ',' + y);
+            if (entry) {
+              const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+              const m = this.officeCrateBatches[entry.batchIdx];
+              if (m) {
+                m.setMatrixAt(entry.instanceIdx, zeroMat);
+                m.instanceMatrix.needsUpdate = true;
+              }
+            }
+          }
+
+          // Hide collapsed office props (plants & vending machines)
+          if (this.officePropBatches && this.officePropBatches.tileToBatch) {
+            const entry = this.officePropBatches.tileToBatch.get(x + ',' + y);
+            if (entry) {
+              const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+              const m = this.officePropBatches[entry.batchIdx];
+              if (m) {
+                m.setMatrixAt(entry.instanceIdx, zeroMat);
                 m.instanceMatrix.needsUpdate = true;
               }
             }

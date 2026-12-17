@@ -1,6 +1,7 @@
 // Procedural + Blender GLB articulated robot models & animation rig.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const MODEL_CLASSES = ['scout', 'gunner', 'sniper', 'grenadier', 'rocketeer', 'robohound', 'electrobot'];
 const glbCache = new Map();
@@ -31,28 +32,219 @@ function mapRobotMat(mat, M, ghost) {
   return ghost ? M.armor : mat;
 }
 
-function applyGlbMaterials(rootObj, M, opts = {}) {
+let _robotVertexMat = null;
+function getRobotVertexMat() {
+  if (!_robotVertexMat) {
+    _robotVertexMat = new THREE.MeshMatcapMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      matcap: armorMatcapTexture(),
+    });
+  }
+  return _robotVertexMat;
+}
+
+const fusedLimbGeoCache = new Map();
+
+function getFusedRobotLimbGeo(cls, meshObj, armorCol, glowCol) {
+  const armorHex = typeof armorCol === 'number' ? armorCol.toString(16) : (armorCol?.getHexString ? armorCol.getHexString() : String(armorCol));
+  const cacheKey = `${cls}|${meshObj.name}|${armorHex}`;
+  if (fusedLimbGeoCache.has(cacheKey)) {
+    return fusedLimbGeoCache.get(cacheKey);
+  }
+
+  const geo = meshObj.geometry;
+  const nonIndexed = geo.index ? geo.toNonIndexed() : geo.clone();
+  const posAttr = nonIndexed.getAttribute('position');
+  const count = posAttr.count;
+
+  const oldColorAttr = nonIndexed.getAttribute('color');
+  const colors = new Float32Array(count * 3);
+  if (oldColorAttr) {
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = oldColorAttr.getX(i);
+      colors[i * 3 + 1] = oldColorAttr.getY(i);
+      colors[i * 3 + 2] = oldColorAttr.getZ(i);
+    }
+  } else {
+    colors.fill(1.0);
+  }
+
+  const mat = meshObj.material;
+  const groups = nonIndexed.groups;
+
+  if (Array.isArray(mat) && groups && groups.length > 0) {
+    for (const group of groups) {
+      const gMat = mat[group.materialIndex];
+      const matName = gMat?.name || '';
+      const isArmor = matName.startsWith('TeamArmor');
+      const isGlow = matName.startsWith('TeamGlow');
+      if (isArmor || isGlow) {
+        const col = isArmor ? armorCol : glowCol;
+        const start = group.start;
+        const end = Math.min(start + group.count, count);
+        for (let i = start; i < end; i++) {
+          colors[i * 3] = col.r;
+          colors[i * 3 + 1] = col.g;
+          colors[i * 3 + 2] = col.b;
+        }
+      }
+    }
+  } else if (mat) {
+    const singleMat = Array.isArray(mat) ? mat[0] : mat;
+    const matName = singleMat?.name || '';
+    const isArmor = matName.startsWith('TeamArmor');
+    const isGlow = matName.startsWith('TeamGlow');
+    if (isArmor || isGlow) {
+      const col = isArmor ? armorCol : glowCol;
+      for (let i = 0; i < count; i++) {
+        colors[i * 3] = col.r;
+        colors[i * 3 + 1] = col.g;
+        colors[i * 3 + 2] = col.b;
+      }
+    }
+  }
+
+  nonIndexed.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  nonIndexed.clearGroups();
+  fusedLimbGeoCache.set(cacheKey, nonIndexed);
+  return nonIndexed;
+}
+
+const ghostBasicMatCache = new Map();
+function getGhostBasicMat(hex) {
+  if (ghostBasicMatCache.has(hex)) return ghostBasicMatCache.get(hex);
+  const m = new THREE.MeshBasicMaterial({
+    color: hex,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+  });
+  ghostBasicMatCache.set(hex, m);
+  return m;
+}
+
+const ghostGeoCache = new Map();
+function getGhostMergedGeo(cls) {
+  if (ghostGeoCache.has(cls)) return ghostGeoCache.get(cls);
+  const src = glbCache.get(cls);
+  if (!src) return null;
+  src.updateMatrixWorld(true);
+  const rootInv = src.matrixWorld.clone().invert();
+  const geos = [];
+  src.traverse((o) => {
+    if (o.isMesh && o.geometry) {
+      const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+      const relMat = o.matrixWorld.clone().premultiply(rootInv);
+      g.applyMatrix4(relMat);
+      for (const attrName of Object.keys(g.attributes)) {
+        if (attrName !== 'position') g.deleteAttribute(attrName);
+      }
+      geos.push(g);
+    }
+  });
+  if (geos.length === 0) return null;
+  const merged = mergeGeometries(geos, false);
+  for (const g of geos) g.dispose();
+  ghostGeoCache.set(cls, merged);
+  return merged;
+}
+
+function applyGlbMaterials(rootObj, M, opts = {}, cls = '', teamHex = null) {
+  const isGhost = !!opts.ghost;
+  const cName = cls || opts.cls;
+  const hex = (teamHex !== null && teamHex !== undefined) ? teamHex : (opts.teamHex !== undefined ? opts.teamHex : null);
+  const armorCol = (M && M.armor && M.armor.color) ? M.armor.color : (hex != null ? new THREE.Color(hex).lerp(new THREE.Color(0xb8c0cc), 0.28) : new THREE.Color(0xffffff));
+  const glowCol = (M && M.glow && M.glow.color) ? M.glow.color : (hex != null ? new THREE.Color(hex) : new THREE.Color(0x39d0ff));
+  const robotMat = getRobotVertexMat();
+
   rootObj.traverse((o) => {
     if (!o.isMesh) return;
-    o.castShadow = !opts.ghost;
-    o.receiveShadow = !opts.ghost;
-    if (Array.isArray(o.material)) {
-      o.material = o.material.map(m => mapRobotMat(m, M, opts.ghost));
-    } else if (o.material) {
-      o.material = mapRobotMat(o.material, M, opts.ghost);
+    o.castShadow = !isGhost;
+    o.receiveShadow = !isGhost;
+    if (isGhost) {
+      if (Array.isArray(o.material)) {
+        o.material = o.material.map(m => mapRobotMat(m, M, true));
+      } else if (o.material) {
+        o.material = mapRobotMat(o.material, M, true);
+      }
+    } else if (cName && hex != null) {
+      o.geometry = getFusedRobotLimbGeo(cName, o, armorCol, glowCol);
+      o.material = robotMat;
+    } else {
+      if (Array.isArray(o.material)) {
+        o.material = o.material.map(m => mapRobotMat(m, M, false));
+      } else if (o.material) {
+        o.material = mapRobotMat(o.material, M, false);
+      }
     }
   });
 }
 
 function buildGlbBiped(cls, teamHex, opts = {}) {
-  const M = opts.ghost ? ghostMats(teamHex) : teamMaterials(teamHex);
   const D = DIMS[cls] || DIMS.scout;
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
 
+  if (opts.ghost) {
+    const geo = getGhostMergedGeo(cls);
+    if (geo) {
+      const mat = getGhostBasicMat(teamHex);
+      const ghostMesh = new THREE.Mesh(geo, mat);
+      ghostMesh.castShadow = false;
+      ghostMesh.receiveShadow = false;
+      body.add(ghostMesh);
+
+      const hips = new THREE.Group();
+      const torso = new THREE.Group();
+      const head = new THREE.Group();
+      const legL = new THREE.Group();
+      const legR = new THREE.Group();
+      const weaponPivot = new THREE.Group();
+      const barrels = new THREE.Group();
+      const muzzle = new THREE.Object3D();
+      const muzzleOffsets = {
+        scout: [0.50, 0.01, 0],
+        gunner: [0.80, 0.0, 0],
+        sniper: [1.10, 0.01, 0],
+        grenadier: [0.55, 0.01, 0],
+        rocketeer: [0.34, 0.34, 0],
+      };
+      const mo = muzzleOffsets[cls] || [0.5, 0, 0];
+      muzzle.position.set(mo[0], mo[1], mo[2]);
+      weaponPivot.add(muzzle);
+
+      const rig = {
+        root,
+        body,
+        hips,
+        legs: [legL, legR],
+        legL,
+        legR,
+        torso,
+        head,
+        weaponPivot,
+        muzzle,
+        barrels,
+        armRig: { r: { upper: new THREE.Group() }, l: { upper: new THREE.Group() } },
+        D,
+        cls,
+        isGlb: true,
+        restHipsY: 0.45,
+        restWeaponX: 0.10,
+        ghostMesh,
+        isGhost: true,
+      };
+      rig.anim = { phase: 0, crouch: 0, recoil: 0, spin: 0, spinV: 0, aimPitch: 0, idleT: Math.random() * 10, headYaw: 0 };
+      poseRobot(rig, 0, false);
+      return rig;
+    }
+  }
+
+  const M = teamMaterials(teamHex);
   const model = glbCache.get(cls).clone(true);
-  applyGlbMaterials(model, M, opts);
+  applyGlbMaterials(model, M, opts, cls, teamHex);
   body.add(model);
 
   const hips = model.getObjectByName('Hips') || model;
@@ -100,13 +292,54 @@ function buildGlbBiped(cls, teamHex, opts = {}) {
 }
 
 function buildGlbRoboHound(teamHex, opts = {}) {
-  const M = opts.ghost ? ghostMats(teamHex) : teamMaterials(teamHex);
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
 
+  if (opts.ghost) {
+    const geo = getGhostMergedGeo('robohound');
+    if (geo) {
+      const mat = getGhostBasicMat(teamHex);
+      const ghostMesh = new THREE.Mesh(geo, mat);
+      ghostMesh.castShadow = false;
+      ghostMesh.receiveShadow = false;
+      body.add(ghostMesh);
+
+      const hips = new THREE.Group();
+      const torso = new THREE.Group();
+      const head = new THREE.Group();
+      const weaponPivot = new THREE.Group();
+      const legs = [new THREE.Group(), new THREE.Group(), new THREE.Group(), new THREE.Group()];
+      const muzzle = new THREE.Object3D();
+      muzzle.position.set(0.46, 0.095, 0);
+      weaponPivot.add(muzzle);
+
+      const rig = {
+        root,
+        body,
+        hips,
+        legs,
+        torso,
+        head,
+        weaponPivot,
+        muzzle,
+        armRig: { r: { upper: new THREE.Group() }, l: { upper: new THREE.Group() } },
+        D: { thigh: 0.24, shin: 0.24, knee: 1, head: 0.8 },
+        cls: 'robohound',
+        isGlb: true,
+        restHipsY: 0.45,
+        ghostMesh,
+        isGhost: true,
+      };
+      rig.anim = { phase: 0, crouch: 0, recoil: 0, spin: 0, spinV: 0, aimPitch: 0, idleT: Math.random() * 10, headYaw: 0 };
+      poseRoboHound(rig, 0, false);
+      return rig;
+    }
+  }
+
+  const M = teamMaterials(teamHex);
   const model = glbCache.get('robohound').clone(true);
-  applyGlbMaterials(model, M, opts);
+  applyGlbMaterials(model, M, opts, 'robohound', teamHex);
   body.add(model);
 
   const hips = model.getObjectByName('Hips') || model;
@@ -211,7 +444,7 @@ function panelTexture() {
   _panelTex = new THREE.CanvasTexture(c);
   _panelTex.wrapS = _panelTex.wrapT = THREE.RepeatWrapping;
   _panelTex.colorSpace = THREE.SRGBColorSpace;
-  _panelTex.anisotropy = 4;
+  _panelTex.anisotropy = 1;
   return _panelTex;
 }
 function roughTexture() {
@@ -559,6 +792,9 @@ export function poseRobot(rig, dt, moving, speed = 2) {
   if (rig.cls === 'robohound') return poseRoboHound(rig, dt, moving, speed);
   if (rig.cls === 'electrobot') return poseElectroBot(rig, dt, rig.revealed ?? true);
   if (rig.isGlb) {
+    if (rig.isGhost && rig.ghostMesh) {
+      rig.ghostMesh.position.y = -0.14 * (rig.anim.crouch || 0);
+    }
     const A = rig.anim;
     A.idleT += dt;
     if (moving) A.phase += dt * speed * 4.2;
@@ -782,6 +1018,9 @@ export function poseRoboHound(rig, dt, moving, speed = 5.0) {
   const walkAmt = A.walk = THREE.MathUtils.lerp(A.walk || 0, moving ? 1 : 0, Math.min(1, dt * 10));
   const phaseOffsets = [0, Math.PI, Math.PI * 0.85, Math.PI * 1.85];
   if (rig.isGlb) {
+    if (rig.isGhost && rig.ghostMesh) {
+      rig.ghostMesh.position.y = -0.14 * (rig.anim.crouch || 0);
+    }
     rig.legs.forEach((L, i) => {
       const ph = A.phase + phaseOffsets[i];
       L.rotation.z = Math.sin(ph) * 0.50 * walkAmt;
@@ -844,7 +1083,7 @@ export function createElectroBotModel(teamHex, theme = 'suburbs', opts = {}) {
   let arcGroup = null;
   if (glbCache.has('electrobot')) {
     sentryGroup = glbCache.get('electrobot').clone(true);
-    applyGlbMaterials(sentryGroup, M, opts);
+    applyGlbMaterials(sentryGroup, M, opts, 'electrobot', teamHex);
     torso.add(sentryGroup);
     coilTower = sentryGroup.getObjectByName('CoilTower') || null;
     weaponPivot = coilTower || new THREE.Group();
