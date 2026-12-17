@@ -127,6 +127,14 @@ export function paintKeycap(btn, force = false) {
 }
 
 const _tmpLocal = new THREE.Vector3();
+const _vHeadPos = new THREE.Vector3();
+const _v1 = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _vNorm = new THREE.Vector3();
+const _vFinger = new THREE.Vector3();
+const _vWp = new THREE.Vector3();
+const _vDesktopPos = new THREE.Vector3(-0.62, 1.06, 0.08);
+const _dummyObj = new THREE.Object3D();
 
 /**
  * Laptop-Style Outstretched Palm-Up 3D Pop-Up Menu:
@@ -527,10 +535,18 @@ export class PalmHud {
       return;
     }
 
-    if (this.pillNextBtn) {
-      this.pillNextBtn.label = sim.over ? 'REMATCH ▸' : 'NEXT ▸';
-      this.pillNextBtn.sub = sim.over ? 'PLAY AGAIN' : 'NEXT TURN';
-      paintKeycap(this.pillNextBtn);
+    if (this.pillNextBtn && this.pillGroup.visible) {
+      const nextLabel = sim.over ? 'REMATCH ▸' : 'NEXT ▸';
+      const nextSub = sim.over ? 'PLAY AGAIN' : 'NEXT TURN';
+      if (this.pillNextBtn.label !== nextLabel || this.pillNextBtn.sub !== nextSub) {
+        this.pillNextBtn.label = nextLabel;
+        this.pillNextBtn.sub = nextSub;
+        paintKeycap(this.pillNextBtn);
+      }
+    }
+
+    if (!this.root.visible) {
+      return;
     }
 
     const r = selectedId ? sim.entity(selectedId) : null;
@@ -820,10 +836,10 @@ export class PalmHud {
       this.menuMode = 'open';
       this.root.visible = true;
       this.root.scale.setScalar(1.36);
-      const targetPos = new THREE.Vector3(-0.62, 1.06, 0.08);
-      this.root.position.lerp(targetPos, Math.min(1, dt * 10));
-      const camPos = activeCam.position || new THREE.Vector3(0, 1.45, 0.9);
-      this.root.lookAt(camPos.x, camPos.y - 0.04, camPos.z);
+      this.root.position.lerp(_vDesktopPos, Math.min(1, dt * 10));
+      const camPos = activeCam.position;
+      if (camPos) this.root.lookAt(camPos.x, camPos.y - 0.04, camPos.z);
+      else this.root.lookAt(0, 1.41, 0.9);
       return null;
     }
 
@@ -841,8 +857,7 @@ export class PalmHud {
     }
 
     const cam = activeCam.cameras?.[0] || activeCam;
-    const headPos = new THREE.Vector3();
-    cam.getWorldPosition(headPos);
+    cam.getWorldPosition(_vHeadPos);
     const now = performance.now();
 
     let openTarget = null;
@@ -863,10 +878,10 @@ export class PalmHud {
       const side = h.userData.handedness || 'left';
       const pWrist = wrist.position;
       const pMid = midMcp.position;
-      const v1 = new THREE.Vector3().subVectors(indexMcp.position, pWrist);
-      const v2 = new THREE.Vector3().subVectors(pinkyMcp.position, pWrist);
-      const normal = new THREE.Vector3().crossVectors(v1, v2).normalize();
-      if (side === 'left') normal.negate();
+      _v1.subVectors(indexMcp.position, pWrist);
+      _v2.subVectors(pinkyMcp.position, pWrist);
+      _vNorm.crossVectors(_v1, _v2).normalize();
+      if (side === 'left') _vNorm.negate();
 
       const palmToIdx = idxTip.position.distanceTo(pWrist);
       const palmToMid = midTip.position.distanceTo(pWrist);
@@ -874,12 +889,12 @@ export class PalmHud {
       const avgReach = (palmToIdx + palmToMid + palmToRing) / 3;
       const isOpenHand = palmToIdx > 0.115 && palmToRing > 0.105;
       const isClosedHand = avgReach < 0.095;
-      const palmUp = normal.y > 0.36;
+      const palmUp = _vNorm.y > 0.36;
 
       const st = this.handGestures[side] || (this.handGestures[side] = { wasClosed: false });
 
       if (this.menuMode === 'hidden') {
-        if (normal.y < 0.05) {
+        if (_vNorm.y < 0.05) {
           st.wasClosed = false;
         } else if (isClosedHand) {
           st.wasClosed = true;
@@ -892,15 +907,17 @@ export class PalmHud {
         }
       }
 
-      const fingerDir = midTip.position.clone().sub(pWrist);
-      if (fingerDir.lengthSq() < 0.0001) fingerDir.set(0, 0, -1);
-      fingerDir.normalize();
+      _vFinger.subVectors(midTip.position, pWrist);
+      if (_vFinger.lengthSq() < 0.0001) _vFinger.set(0, 0, -1);
+      _vFinger.normalize();
 
-      if (this.menuMode === 'pill' && side === this.pillHandSide && normal.y > 0.32 && isOpenHand) {
-        const pos = pMid.clone().addScaledVector(fingerDir, 0.05).add(new THREE.Vector3(0, 0.105, 0));
+      if (this.menuMode === 'pill' && side === this.pillHandSide && _vNorm.y > 0.32 && isOpenHand) {
+        const pos = pMid.clone().addScaledVector(_vFinger, 0.05);
+        pos.y += 0.105;
         pillTarget = { pos };
-      } else if (this.menuMode === 'open' && normal.y > 0.38 && isOpenHand) {
-        const pos = pMid.clone().addScaledVector(fingerDir, 0.17).add(new THREE.Vector3(0, 0.11, 0));
+      } else if (this.menuMode === 'open' && _vNorm.y > 0.38 && isOpenHand) {
+        const pos = pMid.clone().addScaledVector(_vFinger, 0.17);
+        pos.y += 0.11;
         openTarget = { pos };
         break;
       }
@@ -910,11 +927,13 @@ export class PalmHud {
       for (const c of controllers) {
         if (!c?.visible) continue;
         if ((c.userData?.handedness || 'left') === 'left') {
-          const wp = new THREE.Vector3();
-          c.getWorldPosition(wp);
-          if (wp.lengthSq() > 0.01) {
+          c.getWorldPosition(_vWp);
+          if (_vWp.lengthSq() > 0.01) {
             this.menuMode = 'open';
-            openTarget = { pos: wp.clone().add(new THREE.Vector3(0, 0.19, -0.04)) };
+            const pos = _vWp.clone();
+            pos.y += 0.19;
+            pos.z -= 0.04;
+            openTarget = { pos };
             break;
           }
         }
@@ -983,12 +1002,13 @@ export class PalmHud {
       if (pushedPillAction !== 'open_menu') {
         if (pillTarget) {
           this.pillHoldTimer = otherNearPill ? 0.65 : 0.38;
-          const dummy = new THREE.Object3D();
+          _dummyObj.position.copy(this.pillPos);
+          _dummyObj.lookAt(_vHeadPos.x, _vHeadPos.y - 0.04, _vHeadPos.z);
           if (!this.hasPillAnchor) {
             this.pillPos.copy(pillTarget.pos);
-            dummy.position.copy(this.pillPos);
-            dummy.lookAt(headPos.x, headPos.y - 0.04, headPos.z);
-            this.pillQuat.copy(dummy.quaternion);
+            _dummyObj.position.copy(this.pillPos);
+            _dummyObj.lookAt(_vHeadPos.x, _vHeadPos.y - 0.04, _vHeadPos.z);
+            this.pillQuat.copy(_dummyObj.quaternion);
             this.hasPillAnchor = true;
           } else {
             const moveDist = this.pillPos.distanceTo(pillTarget.pos);
@@ -996,9 +1016,9 @@ export class PalmHud {
               const alpha = Math.min(1, dt * (otherNearPill ? 2.8 : 9.0));
               this.pillPos.lerp(pillTarget.pos, alpha);
             }
-            dummy.position.copy(this.pillPos);
-            dummy.lookAt(headPos.x, headPos.y - 0.04, headPos.z);
-            this.pillQuat.slerp(dummy.quaternion, Math.min(1, dt * (otherNearPill ? 3.5 : 10.0)));
+            _dummyObj.position.copy(this.pillPos);
+            _dummyObj.lookAt(_vHeadPos.x, _vHeadPos.y - 0.04, _vHeadPos.z);
+            this.pillQuat.slerp(_dummyObj.quaternion, Math.min(1, dt * (otherNearPill ? 3.5 : 10.0)));
           }
         } else {
           this.pillHoldTimer = Math.max(0, this.pillHoldTimer - dt);
@@ -1033,12 +1053,11 @@ export class PalmHud {
 
     if (this.menuMode === 'open' && openTarget) {
       this.openHoldTimer = otherHandNear ? 0.65 : 0.40;
-      const dummy = new THREE.Object3D();
       if (!this.hasAnchor) {
         this.anchorPos.copy(openTarget.pos);
-        dummy.position.copy(this.anchorPos);
-        dummy.lookAt(headPos.x, headPos.y - 0.04, headPos.z);
-        this.anchorQuat.copy(dummy.quaternion);
+        _dummyObj.position.copy(this.anchorPos);
+        _dummyObj.lookAt(_vHeadPos.x, _vHeadPos.y - 0.04, _vHeadPos.z);
+        this.anchorQuat.copy(_dummyObj.quaternion);
         this.hasAnchor = true;
       } else {
         const moveDist = this.anchorPos.distanceTo(openTarget.pos);
@@ -1046,9 +1065,9 @@ export class PalmHud {
           const alpha = Math.min(1, dt * (otherHandNear ? 3.2 : 9.0));
           this.anchorPos.lerp(openTarget.pos, alpha);
         }
-        dummy.position.copy(this.anchorPos);
-        dummy.lookAt(headPos.x, headPos.y - 0.04, headPos.z);
-        this.anchorQuat.slerp(dummy.quaternion, Math.min(1, dt * (otherHandNear ? 4.0 : 10.0)));
+        _dummyObj.position.copy(this.anchorPos);
+        _dummyObj.lookAt(_vHeadPos.x, _vHeadPos.y - 0.04, _vHeadPos.z);
+        this.anchorQuat.slerp(_dummyObj.quaternion, Math.min(1, dt * (otherHandNear ? 4.0 : 10.0)));
       }
     } else if (this.menuMode === 'open') {
       this.openHoldTimer = Math.max(0, this.openHoldTimer - dt);

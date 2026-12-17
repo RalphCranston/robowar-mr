@@ -16,6 +16,7 @@ const PROP_NAMES = [
   'oilrig_container', 'oilrig_drums', 'oilrig_forklift', 'oilrig_blastshield',
 ];
 const propGlbCache = new Map();
+const _mrCamWorld = new THREE.Vector3();
 
 export async function preloadPropModels() {
   const loader = new GLTFLoader();
@@ -4045,7 +4046,7 @@ export class World {
             const p = o.path[lastIdx];
             const timedOut = split.waypointTimedOut[lastIdx];
             const dotBorder = new THREE.Mesh(
-              new THREE.CircleGeometry(selected ? 0.18 : 0.14, 16),
+              new THREE.CircleGeometry(selected ? 0.18 : 0.14, 12),
               new THREE.MeshBasicMaterial({ color: 0x050810, transparent: true, opacity: op * 0.95, depthWrite: false, side: THREE.DoubleSide })
             );
             dotBorder.rotation.x = -Math.PI / 2;
@@ -4054,7 +4055,7 @@ export class World {
             this.overlay.add(dotBorder);
 
             const dot = new THREE.Mesh(
-              new THREE.CircleGeometry(selected ? 0.12 : 0.09, 16),
+              new THREE.CircleGeometry(selected ? 0.12 : 0.09, 12),
               new THREE.MeshBasicMaterial({
                 color: timedOut ? grayCore : activeCore,
                 transparent: true,
@@ -4071,7 +4072,7 @@ export class World {
           if (split.cutoffPoint && s.start < turnTime) {
             const ps = split.cutoffPoint;
             const stopRing = new THREE.Mesh(
-              new THREE.RingGeometry(0.18, 0.28, 24),
+              new THREE.RingGeometry(0.18, 0.28, 16),
               new THREE.MeshBasicMaterial({ color: 0xffe600, depthWrite: false, side: THREE.DoubleSide })
             );
             stopRing.rotation.x = -Math.PI / 2;
@@ -4104,7 +4105,7 @@ export class World {
             const rOuter = w.radius || 0.42;
             const rInner = w.radius ? w.radius * 0.92 : 0.30;
             const reticle = new THREE.Mesh(
-              new THREE.RingGeometry(rInner, rOuter, 40),
+              new THREE.RingGeometry(rInner, rOuter, 24),
               new THREE.MeshBasicMaterial({ color: 0xff3333, transparent: true, opacity: op * (w.radius ? 0.72 : 0.95), depthWrite: false, side: THREE.DoubleSide })
             );
             reticle.rotation.x = -Math.PI / 2;
@@ -4113,7 +4114,7 @@ export class World {
             this.overlay.add(reticle);
 
             const fillDisc = new THREE.Mesh(
-              new THREE.CircleGeometry(rInner, 36),
+              new THREE.CircleGeometry(rInner, 24),
               new THREE.MeshBasicMaterial({ color: 0xff3333, transparent: true, opacity: op * 0.22, depthWrite: false, side: THREE.DoubleSide })
             );
             fillDisc.rotation.x = -Math.PI / 2;
@@ -4127,7 +4128,7 @@ export class World {
         } else if (o.type === 'overwatch') {
           const w = WEAPONS[CLASSES[r.cls].weapon];
           const R = Math.min(w.range * 1.2, SIGHT_RANGE);
-          const g = new THREE.CircleGeometry(R, 36, -0.75, 1.5);
+          const g = new THREE.CircleGeometry(R, 20, -0.75, 1.5);
           const m = new THREE.Mesh(
             g,
             new THREE.MeshBasicMaterial({ color: 0xffcc00, transparent: true, opacity: selected ? 0.30 : 0.16, depthWrite: false, side: THREE.DoubleSide })
@@ -4139,8 +4140,8 @@ export class World {
 
           // Crisp Watch cone outline (two side rays + arc) so Watch mode is clearly visible on all maps
           const edgePts = [v3(s.from.x, s.from.y, 0.095)];
-          for (let i = 0; i <= 24; i++) {
-            const a = o.angle - 0.75 + (1.5 * i) / 24;
+          for (let i = 0; i <= 16; i++) {
+            const a = o.angle - 0.75 + (1.5 * i) / 16;
             edgePts.push(v3(s.from.x + Math.cos(a) * R, s.from.y + Math.sin(a) * R, 0.095));
           }
           edgePts.push(v3(s.from.x, s.from.y, 0.095));
@@ -4155,7 +4156,7 @@ export class World {
         st = s.to;
       }
 
-      if (r.orders.length && (tl.endState.x !== r.x || tl.endState.y !== r.y || tl.endState.stance !== r.stance)) {
+      if (!this.mrMode && r.orders.length && (tl.endState.x !== r.x || tl.endState.y !== r.y || tl.endState.stance !== r.stance)) {
         const ghost = createRobotModel(r.cls, team.color, { ghost: true });
         ghost.anim.crouch = tl.endState.stance === 'crouch' ? 1 : 0; poseRobot(ghost, 0, false);
         ghost.root.position.set(tl.endState.x, 0, tl.endState.y);
@@ -4169,7 +4170,7 @@ export class World {
       : (pendingAirStrike ? [pendingAirStrike] : []);
     for (const strike of strikes) {
       const asRing = new THREE.Mesh(
-        new THREE.RingGeometry(AIRSTRIKE_RADIUS - 0.22, AIRSTRIKE_RADIUS, 64),
+        new THREE.RingGeometry(AIRSTRIKE_RADIUS - 0.22, AIRSTRIKE_RADIUS, 28),
         new THREE.MeshBasicMaterial({ color: 0xff3333, transparent: true, opacity: 0.88, depthWrite: false, side: THREE.DoubleSide })
       );
       asRing.rotation.x = -Math.PI / 2;
@@ -4178,7 +4179,7 @@ export class World {
       this.overlay.add(asRing);
 
       const asZone = new THREE.Mesh(
-        new THREE.CircleGeometry(AIRSTRIKE_RADIUS, 64),
+        new THREE.CircleGeometry(AIRSTRIKE_RADIUS, 28),
         new THREE.MeshBasicMaterial({ color: 0xff2222, transparent: true, opacity: 0.24, depthWrite: false, side: THREE.DoubleSide })
       );
       asZone.rotation.x = -Math.PI / 2;
@@ -4230,7 +4231,7 @@ export class World {
     const maxR = w.kind === 'bullet' ? w.range * 1.6 : w.range;
     const spreadDeg = (w.spread || 1.2) * (stance === 'crouch' ? 0.65 : 1.0);
     const halfAngle = THREE.MathUtils.clamp((spreadDeg * 1.9) * Math.PI / 180, 0.045, 0.20);
-    const steps = 14;
+    const steps = 10;
     const yFill = 0.095;
     const yLine = 0.11;
 
@@ -4323,7 +4324,7 @@ export class World {
     if (tool === 'overwatch') {
       const ang = Math.atan2(ty - st.y, tx - st.x);
       const R = Math.min(w.range * 1.2, SIGHT_RANGE);
-      const g = new THREE.CircleGeometry(R, 36, -0.75, 1.5);
+      const g = new THREE.CircleGeometry(R, 20, -0.75, 1.5);
       const cone = new THREE.Mesh(
         g,
         new THREE.MeshBasicMaterial({ color: 0xffcc00, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide })
@@ -4334,8 +4335,8 @@ export class World {
       this.targetGroup.add(cone);
 
       const edgePts = [v3(st.x, st.y, 0.11)];
-      for (let i = 0; i <= 28; i++) {
-        const a = ang - 0.75 + (1.5 * i) / 28;
+      for (let i = 0; i <= 16; i++) {
+        const a = ang - 0.75 + (1.5 * i) / 16;
         edgePts.push(v3(st.x + Math.cos(a) * R, st.y + Math.sin(a) * R, 0.11));
       }
       edgePts.push(v3(st.x, st.y, 0.11));
@@ -4362,7 +4363,7 @@ export class World {
       this.targetGroup.add(line);
       const [hx, hy, hz] = arc.hitPoint;
       const blast = new THREE.Mesh(
-        new THREE.RingGeometry(w.radius * 0.91, w.radius, 48),
+        new THREE.RingGeometry(w.radius * 0.91, w.radius, 24),
         new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide })
       );
       blast.rotation.x = -Math.PI / 2; blast.position.set(hx, Math.max(0.10, hz), hy);
@@ -4370,7 +4371,7 @@ export class World {
       this.targetGroup.add(blast);
 
       const blastFill = new THREE.Mesh(
-        new THREE.CircleGeometry(w.radius * 0.91, 48),
+        new THREE.CircleGeometry(w.radius * 0.91, 24),
         new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide })
       );
       blastFill.rotation.x = -Math.PI / 2; blastFill.position.set(hx, Math.max(0.095, hz), hy);
@@ -4400,7 +4401,7 @@ export class World {
   drawAirStrikePreview(x, y, radius = AIRSTRIKE_RADIUS) {
     this.clearTargeting();
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(radius - 0.2, radius, 64),
+      new THREE.RingGeometry(radius - 0.2, radius, 28),
       new THREE.MeshBasicMaterial({ color: 0xff2222, transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide })
     );
     ring.rotation.x = -Math.PI / 2;
@@ -4409,7 +4410,7 @@ export class World {
     this.targetGroup.add(ring);
 
     const fill = new THREE.Mesh(
-      new THREE.CircleGeometry(radius, 64),
+      new THREE.CircleGeometry(radius, 28),
       new THREE.MeshBasicMaterial({ color: 0xff2222, transparent: true, opacity: 0.24, depthWrite: false, side: THREE.DoubleSide })
     );
     fill.rotation.x = -Math.PI / 2;
@@ -4879,11 +4880,10 @@ export class World {
 
     if (activeCamera) {
       const cam = activeCamera.cameras?.[0] || activeCamera;
-      const camWorld = new THREE.Vector3();
-      cam.getWorldPosition(camWorld);
+      cam.getWorldPosition(_mrCamWorld);
       for (const v of this.robotViews.values()) {
         if (v.hpBarGroup && v.hpBarGroup.visible) {
-          v.hpBarGroup.lookAt(camWorld);
+          v.hpBarGroup.lookAt(_mrCamWorld);
         }
       }
     }

@@ -599,6 +599,10 @@ function endState(r) {
   return projectTimeline(r, r.orders, sim.turnTime).final;
 }
 
+function isHandleAimTool(t) {
+  return t === 'fire' || t === 'overwatch' || t === 'airstrike' || t === 'robohound' || t === 'electrobot';
+}
+
 function refreshPlan() {
   if (!sim) return;
   planSyncDirty = true;
@@ -608,6 +612,7 @@ function refreshPlan() {
   world.drawPreview(null);
   world.drawPlans(myUnits, sim, selectedId, sim.turnTime, team.pendingAirStrikes);
   world.clearTargeting();
+  planner.invalidatePlanCache();
   planner.invalidateAimPreview();
 }
 
@@ -1150,23 +1155,32 @@ function handleHudButton(id) {
 
     case 'airstrike':
       if (phase === 'plan' && ((team.airStrikes || 0) > 0 || (team.pendingAirStrikes?.length || 0) > 0)) {
+        planner.cancelAimPull();
         tool = 'airstrike';
-        hintText = 'TAP ARENA TO PLACE CLUSTER AIR STRIKE';
+        planner.invalidateAimPreview();
+        hintText = 'DRAG RED HANDLE TO PLACE CLUSTER AIR STRIKE';
         audio.ui();
+        refreshPlan();
       }
       break;
     case 'robohound':
       if (phase === 'plan' && (team.roboHounds || 0) > 0) {
+        planner.cancelAimPull();
         tool = 'robohound';
-        hintText = 'TAP YOUR COBALT HOME BASE TO DEPLOY ROBOHOUND';
+        planner.invalidateAimPreview();
+        hintText = 'DRAG GREEN HANDLE INSIDE HOME BASE FOR ROBOHOUND';
         audio.ui();
+        refreshPlan();
       }
       break;
     case 'electrobot':
       if (phase === 'plan' && (team.electroBots || 0) > 0) {
+        planner.cancelAimPull();
         tool = 'electrobot';
-        hintText = 'TAP ANY WALKABLE TILE TO DEPLOY ELECTROBOT';
+        planner.invalidateAimPreview();
+        hintText = 'DRAG CYAN HANDLE TO DEPLOY ELECTROBOT';
         audio.ui();
+        refreshPlan();
       }
       break;
 
@@ -1736,7 +1750,47 @@ function finishActiveGrab(sourceId, endWorldPoint = null) {
   } else if (activeGrab.kind === 'aim_handle') {
     const res = planner.commitAimPull(sim);
     pullTelemetry = null;
-    if (res?.order) {
+    if (res?.deployKind) {
+      const team = sim.teams[viewerTeam];
+      if (res.deployKind === 'airstrike') {
+        if (team.airStrikes > 0) {
+          team.airStrikes--;
+          team.pendingAirStrikes.push({ x: res.x, y: res.y });
+        } else if (team.pendingAirStrikes.length > 0) {
+          team.pendingAirStrikes[team.pendingAirStrikes.length - 1] = { x: res.x, y: res.y };
+        }
+        tool = 'move';
+        audio.ui('ok');
+        hintText = `AIR STRIKE ARMED AT (${res.tx}, ${res.ty})`;
+      } else if (res.deployKind === 'robohound') {
+        const hound = sim.deployRoboHound(viewerTeam, res.tx, res.ty);
+        if (hound) {
+          localTurnDeploys.push({ kind: 'robohound', tx: res.tx, ty: res.ty });
+          drainEvents();
+          world.visibleSet = sim.teamVision(viewerTeam);
+          tool = 'move';
+          audio.ui('ok');
+          hintText = 'ROBOHOUND DEPLOYED!';
+        } else {
+          audio.ui('bad');
+          hintText = `ROBOHOUND MUST DEPLOY INSIDE ${team.name.toUpperCase()} HOME BASE`;
+        }
+      } else if (res.deployKind === 'electrobot') {
+        const sentry = sim.deployElectroBot(viewerTeam, res.tx, res.ty);
+        if (sentry) {
+          localTurnDeploys.push({ kind: 'electrobot', tx: res.tx, ty: res.ty });
+          drainEvents();
+          world.visibleSet = sim.teamVision(viewerTeam);
+          tool = 'move';
+          audio.ui('ok');
+          hintText = 'CAMO ELECTROBOT DEPLOYED!';
+        } else {
+          audio.ui('bad');
+          hintText = 'ELECTROBOT NEEDS AN OPEN WALKABLE TILE';
+        }
+      }
+      refreshPlan();
+    } else if (res?.order) {
       const ok = addOrder(res.order);
       const r = selRobot();
       const rem = r ? remainingTime(r) : 0;
@@ -1864,7 +1918,7 @@ for (let i = 0; i < 2; i++) {
         }
       }
 
-      if (tool !== 'fire' && tool !== 'overwatch' && _raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
+      if (!isHandleAimTool(tool) && _raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
         commitMapPointAction(_hitPoint);
       }
     }
@@ -2016,10 +2070,9 @@ function updateHandsAndControllers(activeCam, dt) {
         continue;
       }
 
-      // Finger-gun gesture ONLY for deployables or opt-in PT MOVE (Watch/Fire/Grenade use grab handle)
+      // Finger-gun gesture ONLY when PT MOVE is explicitly toggled on (Watch/Fire/Grenade/Loot-Box items use grab handles)
       const isDraggingThisHand = !!(activeGrab && activeGrab.source === `hand${i}`);
-      const isDeployTool = tool === 'airstrike' || tool === 'robohound' || tool === 'electrobot';
-      const allowGunInPhase = !confirmDialog.isOpen && phase === 'plan' && ((pointToMoveEnabled && tool === 'move') || isDeployTool);
+      const allowGunInPhase = !confirmDialog.isOpen && phase === 'plan' && pointToMoveEnabled && tool === 'move';
       const gun = (!isDraggingThisHand && allowGunInPhase) ? detectFingerGunPose(hand, i) : null;
 
       if (gun) {
@@ -2176,7 +2229,7 @@ function updateHandsAndControllers(activeCam, dt) {
           const qRay = (!pRay && phase === 'plan') ? planner.hitTestQuickActionRay(_raycaster) : null;
           if (qRay) quickHovered = qRay.id;
 
-          if (!activeGrab && phase === 'plan' && !pRay && !qRay && tool !== 'fire' && tool !== 'overwatch') {
+          if (!activeGrab && phase === 'plan' && !pRay && !qRay && !isHandleAimTool(tool)) {
             if (_raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
               anyMapPreviewed = true;
               previewTargetingAtWorldPoint(_hitPoint);
@@ -2294,7 +2347,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
       }
     }
 
-    if (tool !== 'fire' && tool !== 'overwatch' && _raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
+    if (!isHandleAimTool(tool) && _raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
       commitMapPointAction(_hitPoint);
     }
   }
@@ -2337,7 +2390,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   const moveHover = (!palmHit && !qHit && !aimHover && phase === 'plan') ? planner.raycastHandles(_raycaster) != null : false;
   renderer.domElement.style.cursor = (palmHit || qHit) ? 'pointer' : (aimHover || moveHover) ? 'grab' : 'default';
 
-  if (phase === 'plan' && !palmHit && !qHit && !aimHover && tool !== 'fire' && tool !== 'overwatch') {
+  if (phase === 'plan' && !palmHit && !qHit && !aimHover && !isHandleAimTool(tool)) {
     if (_raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
       previewTargetingAtWorldPoint(_hitPoint);
     }

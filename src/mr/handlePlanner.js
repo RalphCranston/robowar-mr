@@ -1,11 +1,11 @@
 import * as THREE from 'three';
-import { CLASSES, WEAPONS, SIGHT_RANGE, TILE } from '../core/config.js';
+import { CLASSES, WEAPONS, SIGHT_RANGE, TILE, AIRSTRIKE_RADIUS } from '../core/config.js';
 import { createRobotModel, poseRobot } from '../core/models.js';
 import { projectTimeline, orderDuration, splitMovePathByTime } from '../core/sim.js';
 import { createKeycap3D, paintKeycap } from './palmHud.js';
 
 const HANDLE_HEIGHT = 0.115; // 11.5cm above tabletop (cleanly clears miniature houses/trees)
-const AIM_HANDLE_HEIGHT = 0.130; // 13cm above tabletop for Watch/Fire/Grenade handle
+const AIM_HANDLE_HEIGHT = 0.130; // 13cm above tabletop for Watch/Fire/Grenade/Deploy handle
 const RING_RADIUS = 0.020;   // 2.0cm pinch ring radius
 const GRAB_RADIUS = 0.068;   // 6.8cm comfortable hand/controller grab radius
 
@@ -14,6 +14,15 @@ const _qCamPos = new THREE.Vector3();
 const _qToCam = new THREE.Vector3();
 const _qRight = new THREE.Vector3();
 const _qUp = new THREE.Vector3(0, 1, 0);
+const _tmpV1 = new THREE.Vector3();
+const _tmpV2 = new THREE.Vector3();
+const _tmpDelta = new THREE.Vector3();
+const _tmpQuat = new THREE.Quaternion();
+const _tmpUp = new THREE.Vector3(0, 1, 0);
+
+function isDeployTool(tool) {
+  return tool === 'airstrike' || tool === 'robohound' || tool === 'electrobot';
+}
 
 export class HandlePlanner {
   constructor(arenaRoot, world) {
@@ -26,12 +35,12 @@ export class HandlePlanner {
     this.handles = new Map(); // robotId -> { id, root, ring, orb, stem, ringMat, stemMat, anchorLocal, grabTarget }
     this.waypointGhosts = new Map(); // robotId -> { cls, team, rig }
 
-    // Shared geometries
-    this._ringGeo = new THREE.TorusGeometry(RING_RADIUS, 0.0042, 12, 28);
-    this._selRingGeo = new THREE.TorusGeometry(0.026, 0.0028, 8, 28);
-    this._orbGeo = new THREE.SphereGeometry(0.010, 14, 14);
-    this._stemGeo = new THREE.CylinderGeometry(0.0024, 0.0024, 1, 8);
-    this._hitGeo = new THREE.SphereGeometry(0.032, 10, 10);
+    // Shared low-poly handle geometries tuned for smooth 72Hz Quest stereo
+    this._ringGeo = new THREE.TorusGeometry(RING_RADIUS, 0.0042, 8, 16);
+    this._selRingGeo = new THREE.TorusGeometry(0.026, 0.0028, 6, 16);
+    this._orbGeo = new THREE.SphereGeometry(0.010, 8, 8);
+    this._stemGeo = new THREE.CylinderGeometry(0.0024, 0.0024, 1, 6);
+    this._hitGeo = new THREE.SphereGeometry(0.034, 8, 8);
     this._hitMat = new THREE.MeshBasicMaterial({ visible: false });
 
     // Elastic string mesh (stretches in arenaRoot space during a pull)
@@ -41,7 +50,7 @@ export class HandlePlanner {
       opacity: 0.95,
     });
     this.elasticString = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.0030, 0.0030, 1, 10),
+      new THREE.CylinderGeometry(0.0030, 0.0030, 1, 6),
       this.stringMat
     );
     this.elasticString.visible = false;
@@ -49,10 +58,14 @@ export class HandlePlanner {
 
     this.activePull = null;
     this._dragGhost = null;
+    this._tlCache = new Map();
+    this.lastQuickBtnSig = '';
 
-    // Secondary 3D grab handle at end of Watch / Fire cone or Grenade landing spot
+    // Secondary 3D grab handle at end of Watch / Fire / Grenade or Loot-Box deploy target
     this.aimState = null;
     this.activeAimPull = null;
+    this.lastAimPreviewSig = '';
+    this.aimHandle = this._buildAimHandle();
     this.lastAimPreviewSig = '';
     this.aimHandle = this._buildAimHandle();
 
@@ -239,12 +252,10 @@ export class HandlePlanner {
   _buildAimHandle() {
     const root = new THREE.Group();
     root.visible = false;
-    const ringMat = new THREE.MeshStandardMaterial({
+    const ringMat = new THREE.MeshLambertMaterial({
       color: 0xffd84a,
       emissive: 0xc49000,
-      emissiveIntensity: 1.0,
-      roughness: 0.25,
-      metalness: 0.25,
+      emissiveIntensity: 0.85,
     });
     const orbMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0, transparent: true, opacity: 0.94 });
     const stemMat = new THREE.MeshBasicMaterial({ color: 0xffd84a, transparent: true, opacity: 0.85 });
@@ -254,7 +265,7 @@ export class HandlePlanner {
     ring.scale.setScalar(1.22);
     const orb = new THREE.Mesh(this._orbGeo, orbMat);
     orb.scale.setScalar(1.18);
-    const hitSphere = new THREE.Mesh(new THREE.SphereGeometry(0.038, 10, 10), this._hitMat);
+    const hitSphere = new THREE.Mesh(new THREE.SphereGeometry(0.038, 8, 8), this._hitMat);
     hitSphere.userData.isAimHandle = true;
 
     const headGroup = new THREE.Group();
@@ -264,7 +275,7 @@ export class HandlePlanner {
     const stem = new THREE.Mesh(this._stemGeo, stemMat);
     root.add(stem);
 
-    const baseRing = new THREE.Mesh(new THREE.RingGeometry(0.014, 0.022, 24), baseMat);
+    const baseRing = new THREE.Mesh(new THREE.RingGeometry(0.014, 0.022, 16), baseMat);
     baseRing.rotation.x = -Math.PI / 2;
     root.add(baseRing);
 
@@ -286,6 +297,24 @@ export class HandlePlanner {
       ah.orbMat.color.setHex(0xffe2a8);
       ah.stemMat.color.setHex(0xffaa33);
       ah.baseMat.color.setHex(0xffaa33);
+    } else if (kind === 'airstrike') {
+      ah.ringMat.color.setHex(0xff3b3b);
+      ah.ringMat.emissive.setHex(0xb71c1c);
+      ah.orbMat.color.setHex(0xffcdd2);
+      ah.stemMat.color.setHex(0xff3b3b);
+      ah.baseMat.color.setHex(0xff3b3b);
+    } else if (kind === 'robohound') {
+      ah.ringMat.color.setHex(0x4eff91);
+      ah.ringMat.emissive.setHex(0x00a152);
+      ah.orbMat.color.setHex(0xc8ffe0);
+      ah.stemMat.color.setHex(0x4eff91);
+      ah.baseMat.color.setHex(0x4eff91);
+    } else if (kind === 'electrobot') {
+      ah.ringMat.color.setHex(0x33ddff);
+      ah.ringMat.emissive.setHex(0x008ba3);
+      ah.orbMat.color.setHex(0xd4f7ff);
+      ah.stemMat.color.setHex(0x33ddff);
+      ah.baseMat.color.setHex(0x33ddff);
     } else {
       ah.ringMat.color.setHex(0x33ff77);
       ah.ringMat.emissive.setHex(0x00b85c);
@@ -293,6 +322,71 @@ export class HandlePlanner {
       ah.stemMat.color.setHex(0x33ff77);
       ah.baseMat.color.setHex(0x33ff77);
     }
+  }
+
+  invalidatePlanCache() {
+    this._tlCache.clear();
+    this.lastQuickBtnSig = '';
+    this.lastQuickTlSig = '';
+  }
+
+  getProjectedTimeline(r, sim) {
+    const n = r.orders?.length || 0;
+    const last = n > 0 ? r.orders[n - 1] : null;
+    const lastKey = last ? `${last.type}:${last.tx ?? ''},${last.ty ?? ''},${last.angle ?? ''},${last.stance ?? ''},${last.path?.length ?? ''}` : '';
+    const sig = `${sim.turn}|${r.x.toFixed(2)},${r.y.toFixed(2)}|${n}|${lastKey}|${sim.turnTime}`;
+    const cached = this._tlCache.get(r.id);
+    if (cached && cached.sig === sig) return cached.tl;
+    const tl = projectTimeline(r, r.orders, sim.turnTime);
+    this._tlCache.set(r.id, { sig, tl });
+    return tl;
+  }
+
+  _clampDeployTarget(sim, viewerTeam, kind, rawX, rawY) {
+    const W = sim.map.w, H = sim.map.h;
+    if (kind === 'airstrike') {
+      const x = THREE.MathUtils.clamp(rawX, 1.5, W - 1.5);
+      const y = THREE.MathUtils.clamp(rawY, 1.5, H - 1.5);
+      const clamped = Math.abs(x - rawX) > 0.05 || Math.abs(y - rawY) > 0.05;
+      return { tx: Math.floor(x), ty: Math.floor(y), x, y, valid: true, clamped };
+    }
+
+    const needBase = kind === 'robohound';
+    const rawTx = THREE.MathUtils.clamp(Math.floor(rawX), 1, W - 2);
+    const rawTy = THREE.MathUtils.clamp(Math.floor(rawY), 1, H - 2);
+    const isFree = (tx, ty) => {
+      if (!sim.map.walkable(tx, ty)) return false;
+      const cx = tx + 0.5, cy = ty + 0.5;
+      if (needBase && !sim.map.inBase(viewerTeam, cx, cy)) return false;
+      return !sim.robots.some(o => o.alive && Math.hypot(o.x - cx, o.y - cy) < 0.55);
+    };
+
+    if (isFree(rawTx, rawTy)) {
+      return { tx: rawTx, ty: rawTy, x: rawTx + 0.5, y: rawTy + 0.5, valid: true, clamped: false };
+    }
+
+    let best = null;
+    let bestD = Infinity;
+    const maxRad = needBase ? Math.max(W, H) : 6;
+    for (let rad = 1; rad <= maxRad; rad++) {
+      for (let dx = -rad; dx <= rad; dx++) {
+        for (let dy = -rad; dy <= rad; dy++) {
+          if (Math.abs(dx) !== rad && Math.abs(dy) !== rad) continue;
+          const tx = THREE.MathUtils.clamp(rawTx + dx, 1, W - 2);
+          const ty = THREE.MathUtils.clamp(rawTy + dy, 1, H - 2);
+          if (!isFree(tx, ty)) continue;
+          const cx = tx + 0.5, cy = ty + 0.5;
+          const d = (cx - rawX) ** 2 + (cy - rawY) ** 2;
+          if (d < bestD) { bestD = d; best = { tx, ty, x: cx, y: cy }; }
+        }
+      }
+      if (best) break;
+    }
+
+    if (best) {
+      return { tx: best.tx, ty: best.ty, x: best.x, y: best.y, valid: true, clamped: true };
+    }
+    return { tx: rawTx, ty: rawTy, x: rawTx + 0.5, y: rawTy + 0.5, valid: false, clamped: true };
   }
 
   _clampRayToMap(sim, sx, sy, ang, dist) {
@@ -389,12 +483,10 @@ export class HandlePlanner {
     if (h) return h;
 
     const root = new THREE.Group();
-    const ringMat = new THREE.MeshStandardMaterial({
+    const ringMat = new THREE.MeshLambertMaterial({
       color: 0x52ebff,
       emissive: 0x1aa4bd,
-      emissiveIntensity: 1.0,
-      roughness: 0.25,
-      metalness: 0.25,
+      emissiveIntensity: 0.85,
     });
     const stemMat = new THREE.MeshBasicMaterial({
       color: 0x52ebff,
@@ -483,7 +575,7 @@ export class HandlePlanner {
 
     for (const r of mine) {
       const h = this._ensureHandle(r);
-      const tl = projectTimeline(r, r.orders, sim.turnTime);
+      const tl = this.getProjectedTimeline(r, sim);
       const endSt = tl.endState;
       const rem = sim.turnTime - tl.total;
       const fullClock = rem <= 0.12;
@@ -496,7 +588,7 @@ export class HandlePlanner {
       h.baseY = baseLocal.y;
 
       const isSelected = r.id === selectedId;
-      const isPulling = r.id === activeGrabRobotId;
+      const isPulling = r.id === activeGrabRobotId && !this.activeAimPull;
 
       const colorHex = fullClock
         ? (isSelected ? 0xffca28 : 0xff9100)
@@ -539,17 +631,22 @@ export class HandlePlanner {
         h.stem.visible = false;
       }
 
-      // Show a translucent destination ghost at the chained waypoint when orders exist
-      const wg = this._ensureWaypointGhost(r, teamColor);
-      const movedAway = Math.hypot(endSt.x - r.x, endSt.y - r.y) > 0.18 || r.orders.length > 0;
-      if (movedAway && !isPulling) {
-        wg.rig.root.visible = true;
-        wg.rig.root.position.set(endSt.x, 0, endSt.y);
-        wg.rig.body.rotation.y = -endSt.heading;
-        wg.rig.anim.crouch = endSt.stance === 'crouch' ? 1 : 0;
-        poseRobot(wg.rig, 0, false, 0);
-      } else {
-        wg.rig.root.visible = false;
+      // Show translucent destination ghost ONLY for selected robot to minimize alpha GLB overdraw in planning
+      const wg = isSelected ? this._ensureWaypointGhost(r, teamColor) : this.waypointGhosts.get(r.id);
+      if (wg) {
+        const movedAway = Math.hypot(endSt.x - r.x, endSt.y - r.y) > 0.18 || r.orders.length > 0;
+        const showWg = isSelected && movedAway && !isPulling;
+        wg.rig.root.visible = showWg;
+        if (showWg) {
+          const poseSig = `${endSt.x.toFixed(2)},${endSt.y.toFixed(2)},${endSt.heading.toFixed(2)},${endSt.stance}`;
+          if (wg.lastSig !== poseSig) {
+            wg.lastSig = poseSig;
+            wg.rig.root.position.set(endSt.x, 0, endSt.y);
+            wg.rig.body.rotation.y = -endSt.heading;
+            wg.rig.anim.crouch = endSt.stance === 'crouch' ? 1 : 0;
+            poseRobot(wg.rig, 0, false, 0);
+          }
+        }
       }
 
       void s;
@@ -559,26 +656,29 @@ export class HandlePlanner {
     const selBot = selectedId != null ? sim.entity(selectedId) : null;
     const selHandle = selectedId != null ? this.handles.get(selectedId) : null;
     if (selBot && selBot.alive && selBot.team === viewerTeam && selHandle && !activeGrabRobotId) {
-      const tl = projectTimeline(selBot, selBot.orders, sim.turnTime);
+      const tl = this.getProjectedTimeline(selBot, sim);
       const remTime = Math.max(0, sim.turnTime - tl.total);
       const canAct = remTime > 0.12;
       const hasOrders = (selBot.orders?.length || 0) > 0;
       const stanceLabel = tl.final?.stance === 'crouch' ? 'STAND' : 'CROUCH';
-
-      this._updateQuickBtn('fire', { active: tool === 'fire', disabled: !canAct });
-      this._updateQuickBtn('stance', { label: stanceLabel, disabled: !canAct });
-      this._updateQuickBtn('shield', { disabled: !canAct });
-      this._updateQuickBtn('watch', { active: tool === 'overwatch', disabled: !canAct });
-      this._updateQuickBtn('undo', { disabled: !hasOrders });
-      this._updateQuickBtn('clear', { disabled: !hasOrders });
-
       const hasNextHuman = sim.teams.some((t, idx) => idx > viewerTeam && t.control === 'human' && !t.eliminated);
       const queuedOrders = sim.robots.filter(u => u.team === viewerTeam && u.alive && u.orders.length > 0).length;
-      this._updateQuickBtn('execute', {
-        label: 'EXECUTE ▸',
-        sub: hasNextHuman ? 'NEXT PLAYER' : (queuedOrders > 0 ? `${queuedOrders} READY` : 'RUN TURN'),
-        disabled: false,
-      });
+
+      const btnSig = `${selBot.id}|${tool}|${canAct}|${hasOrders}|${stanceLabel}|${hasNextHuman}|${queuedOrders}`;
+      if (btnSig !== this.lastQuickBtnSig) {
+        this.lastQuickBtnSig = btnSig;
+        this._updateQuickBtn('fire', { active: tool === 'fire', disabled: !canAct });
+        this._updateQuickBtn('stance', { label: stanceLabel, disabled: !canAct });
+        this._updateQuickBtn('shield', { disabled: !canAct });
+        this._updateQuickBtn('watch', { active: tool === 'overwatch', disabled: !canAct });
+        this._updateQuickBtn('undo', { disabled: !hasOrders });
+        this._updateQuickBtn('clear', { disabled: !hasOrders });
+        this._updateQuickBtn('execute', {
+          label: 'EXECUTE ▸',
+          sub: hasNextHuman ? 'NEXT PLAYER' : (queuedOrders > 0 ? `${queuedOrders} READY` : 'RUN TURN'),
+          disabled: false,
+        });
+      }
 
       const tlSig = `${selBot.id}|${Math.ceil(selBot.hp)}|${sim.turnTime}|${tl.total.toFixed(2)}|${(selBot.orders || []).map(o => o.type).join(',')}`;
       if (tlSig !== this.lastQuickTlSig) {
@@ -610,9 +710,92 @@ export class HandlePlanner {
       this.quickGroup.visible = false;
     }
 
-    // Secondary 3D grab handle for Watch / Fire / Grenade aiming
-    if (selBot && selBot.alive && selBot.team === viewerTeam && !this.activePull && (tool === 'overwatch' || tool === 'fire')) {
-      const tl = projectTimeline(selBot, selBot.orders, sim.turnTime);
+    // Secondary 3D grab handle for Loot-Box Deployables (Air Strike / RoboHound / ElectroBot) OR Watch / Fire / Grenade aiming
+    const team = sim.teams[viewerTeam];
+    const deploying = isDeployTool(tool) && !this.activePull;
+    if (deploying) {
+      const hasItem =
+        (tool === 'airstrike' && ((team?.airStrikes || 0) > 0 || (team?.pendingAirStrikes?.length || 0) > 0)) ||
+        (tool === 'robohound' && (team?.roboHounds || 0) > 0) ||
+        (tool === 'electrobot' && (team?.electroBots || 0) > 0);
+      if (!hasItem) {
+        this.aimHandle.root.visible = false;
+        this.aimState = null;
+        if (this.lastAimPreviewSig) {
+          this.lastAimPreviewSig = '';
+          this.world.clearTargeting();
+        }
+      } else {
+        if (!this.aimState || !this.aimState.isDeploy || this.aimState.tool !== tool || this.aimState.team !== viewerTeam) {
+          let defX = sim.map.w * 0.5;
+          let defY = sim.map.h * 0.5;
+          if (tool === 'airstrike') {
+            if (team?.pendingAirStrikes?.length > 0) {
+              const lastStrike = team.pendingAirStrikes[team.pendingAirStrikes.length - 1];
+              defX = lastStrike.x;
+              defY = lastStrike.y;
+            } else {
+              const enemy = this._pickDefaultAimEnemy(sim, viewerTeam, defX, defY);
+              if (enemy) { defX = enemy.x; defY = enemy.y; }
+            }
+          } else if (tool === 'robohound') {
+            const firstBot = sim.robots.find(u => u.team === viewerTeam && u.alive);
+            defX = firstBot ? firstBot.x : (viewerTeam === 0 ? 3 : sim.map.w - 3);
+            defY = firstBot ? firstBot.y : (viewerTeam === 0 ? sim.map.h * 0.5 : sim.map.h * 0.5);
+          } else if (tool === 'electrobot') {
+            if (selBot && selBot.alive) {
+              defX = selBot.x + 1.5;
+              defY = selBot.y;
+            }
+          }
+          const clamped = this._clampDeployTarget(sim, viewerTeam, tool, defX, defY);
+          this.aimState = {
+            robotId: null,
+            team: viewerTeam,
+            tool,
+            isDeploy: true,
+            isGrenade: false,
+            angle: 0,
+            tx: clamped.x,
+            ty: clamped.y,
+            tileX: clamped.tx,
+            tileY: clamped.ty,
+            valid: clamped.valid,
+            clamped: clamped.clamped,
+          };
+          this.lastAimPreviewSig = '';
+        }
+
+        if (!this.activeAimPull) {
+          this._applyAimHandlePalette(tool);
+          const tipLocal = this.world.simToArenaLocal(this.aimState.tx, this.aimState.ty, 0.02);
+          const bob = Math.sin(time * 3.8) * 0.004;
+          const topY = AIM_HANDLE_HEIGHT + bob;
+          this.aimHandle.root.visible = true;
+          this.aimHandle.headGroup.position.set(tipLocal.x, topY, tipLocal.z);
+          this.aimHandle.ring.rotation.y = time * 1.9;
+
+          const stemLen = Math.max(0.015, topY - tipLocal.y);
+          this.aimHandle.stem.visible = true;
+          this.aimHandle.stem.position.set(tipLocal.x, tipLocal.y + stemLen * 0.5, tipLocal.z);
+          this.aimHandle.stem.scale.set(1.25, stemLen, 1.25);
+
+          this.aimHandle.baseRing.visible = true;
+          this.aimHandle.baseRing.position.set(tipLocal.x, tipLocal.y + 0.003, tipLocal.z);
+
+          const previewSig = `deploy|${tool}|${viewerTeam}|${this.aimState.tx.toFixed(2)},${this.aimState.ty.toFixed(2)}`;
+          if (previewSig !== this.lastAimPreviewSig) {
+            this.lastAimPreviewSig = previewSig;
+            if (tool === 'airstrike') {
+              this.world.drawAirStrikePreview(this.aimState.tx, this.aimState.ty, AIRSTRIKE_RADIUS);
+            } else {
+              this.world.drawDeployPreview(tool, this.aimState.tileX, this.aimState.tileY, this.aimState.valid);
+            }
+          }
+        }
+      }
+    } else if (selBot && selBot.alive && selBot.team === viewerTeam && !this.activePull && (tool === 'overwatch' || tool === 'fire')) {
+      const tl = this.getProjectedTimeline(selBot, sim);
       const remTime = Math.max(0, sim.turnTime - tl.total);
       const st = tl.endState;
       const w = WEAPONS[CLASSES[selBot.cls].weapon];
@@ -629,7 +812,7 @@ export class HandlePlanner {
         }
       } else {
         const coneDist = Math.min(w.range * 1.2, SIGHT_RANGE);
-        if (!this.aimState || this.aimState.robotId !== selBot.id || this.aimState.tool !== tool || this.aimState.isGrenade !== isGrenade) {
+        if (!this.aimState || this.aimState.isDeploy || this.aimState.robotId !== selBot.id || this.aimState.tool !== tool || this.aimState.isGrenade !== isGrenade) {
           let initAng = st.heading;
           const enemy = this._pickDefaultAimEnemy(
             sim,
@@ -647,7 +830,9 @@ export class HandlePlanner {
             const clamped = this._clampGrenadeTarget(sim, st.x, st.y, rawTx, rawTy, w.range);
             this.aimState = {
               robotId: selBot.id,
+              team: viewerTeam,
               tool,
+              isDeploy: false,
               isGrenade: true,
               angle: initAng,
               tx: clamped.x,
@@ -658,7 +843,9 @@ export class HandlePlanner {
             const tip = this._clampRayToMap(sim, st.x, st.y, initAng, coneDist);
             this.aimState = {
               robotId: selBot.id,
+              team: viewerTeam,
               tool,
+              isDeploy: false,
               isGrenade: false,
               angle: initAng,
               tx: tip.x,
@@ -776,12 +963,11 @@ export class HandlePlanner {
 
   findHandleAtPoint(worldPoint) {
     if (!this.group.visible) return null;
-    const tmp = new THREE.Vector3();
     let bestId = null;
     let bestD = GRAB_RADIUS;
     for (const [id, h] of this.handles) {
-      h.headGroup.getWorldPosition(tmp);
-      const d = worldPoint.distanceTo(tmp);
+      h.headGroup.getWorldPosition(_tmpV1);
+      const d = worldPoint.distanceTo(_tmpV1);
       if (d < bestD) {
         bestD = d;
         bestId = id;
@@ -803,9 +989,8 @@ export class HandlePlanner {
 
   findAimHandleAtPoint(worldPoint) {
     if (!this.isAimHandleVisible() || !worldPoint) return false;
-    const tmp = new THREE.Vector3();
-    this.aimHandle.headGroup.getWorldPosition(tmp);
-    return worldPoint.distanceTo(tmp) < 0.078;
+    this.aimHandle.headGroup.getWorldPosition(_tmpV1);
+    return worldPoint.distanceTo(_tmpV1) < 0.078;
   }
 
   raycastAimHandle(raycaster) {
@@ -816,15 +1001,27 @@ export class HandlePlanner {
 
   beginAimPull(sim, viewerTeam, tool) {
     if (!sim || !this.aimState || !this.isAimHandleVisible()) return false;
+    if (this.aimState.isDeploy) {
+      this.activeAimPull = {
+        robotId: null,
+        team: viewerTeam,
+        tool,
+        isDeploy: true,
+        isGrenade: false,
+      };
+      return true;
+    }
     const r = sim.entity(this.aimState.robotId);
     if (!r || !r.alive || r.team !== viewerTeam || r.autonomous) return false;
-    const tl = projectTimeline(r, r.orders, sim.turnTime);
+    const tl = this.getProjectedTimeline(r, sim);
     const remTime = Math.max(0, sim.turnTime - tl.total);
     if (remTime <= 0.10) return false;
     const w = WEAPONS[CLASSES[r.cls].weapon];
     this.activeAimPull = {
       robotId: r.id,
+      team: viewerTeam,
       tool,
+      isDeploy: false,
       isGrenade: tool === 'fire' && w.kind === 'grenade',
       fromSt: tl.final,
       w,
@@ -836,71 +1033,96 @@ export class HandlePlanner {
   updateAimPull(worldPoint, sim) {
     const pull = this.activeAimPull;
     if (!pull || !this.aimState || !sim) return null;
-    const r = sim.entity(pull.robotId);
-    if (!r) return null;
 
-    const localPt = this.arenaRoot.worldToLocal(worldPoint.clone());
-    localPt.y = Math.max(0.045, localPt.y);
-    this.aimHandle.headGroup.position.copy(localPt);
+    _tmpV1.copy(worldPoint);
+    this.arenaRoot.worldToLocal(_tmpV1);
+    _tmpV1.y = Math.max(0.045, _tmpV1.y);
+    this.aimHandle.headGroup.position.copy(_tmpV1);
     this.aimHandle.stem.visible = false;
 
     const simPt = this.world.worldPointToSim(worldPoint);
-    const st = pull.fromSt;
-    const w = pull.w;
-
     let clamped = false;
-    if (pull.isGrenade) {
-      const res = this._clampGrenadeTarget(sim, st.x, st.y, simPt.x, simPt.y, w.range);
+    let robotName = pull.tool.toUpperCase();
+    let dur = 0;
+
+    if (pull.isDeploy) {
+      const res = this._clampDeployTarget(sim, pull.team, pull.tool, simPt.x, simPt.y);
       this.aimState.tx = res.x;
       this.aimState.ty = res.y;
+      this.aimState.tileX = res.tx;
+      this.aimState.tileY = res.ty;
+      this.aimState.valid = res.valid;
       this.aimState.clamped = res.clamped;
       clamped = res.clamped;
-      this.aimState.angle = Math.atan2(res.y - st.y, res.x - st.x);
-      this.world.drawTargetingPreview(r, st, res.x, res.y, null, 'fire');
-    } else {
-      const dx = simPt.x - st.x;
-      const dy = simPt.y - st.y;
-      if (Math.hypot(dx, dy) > 0.25) {
-        this.aimState.angle = Math.atan2(dy, dx);
+      if (pull.tool === 'airstrike') {
+        this.world.drawAirStrikePreview(res.x, res.y, AIRSTRIKE_RADIUS);
+      } else {
+        this.world.drawDeployPreview(pull.tool, res.tx, res.ty, res.valid);
       }
-      const coneDist = Math.min(w.range * 1.2, SIGHT_RANGE);
-      const tip = this._clampRayToMap(sim, st.x, st.y, this.aimState.angle, coneDist);
-      this.aimState.tx = tip.x;
-      this.aimState.ty = tip.y;
-      this.aimState.clamped = false;
-      this.world.drawTargetingPreview(r, st, tip.x, tip.y, null, pull.tool);
+    } else {
+      const r = sim.entity(pull.robotId);
+      if (!r) return null;
+      robotName = r.name;
+      const st = pull.fromSt;
+      const w = pull.w;
+
+      if (pull.isGrenade) {
+        const res = this._clampGrenadeTarget(sim, st.x, st.y, simPt.x, simPt.y, w.range);
+        this.aimState.tx = res.x;
+        this.aimState.ty = res.y;
+        this.aimState.clamped = res.clamped;
+        clamped = res.clamped;
+        this.aimState.angle = Math.atan2(res.y - st.y, res.x - st.x);
+        this.world.drawTargetingPreview(r, st, res.x, res.y, null, 'fire');
+      } else {
+        const dx = simPt.x - st.x;
+        const dy = simPt.y - st.y;
+        if (Math.hypot(dx, dy) > 0.25) {
+          this.aimState.angle = Math.atan2(dy, dx);
+        }
+        const coneDist = Math.min(w.range * 1.2, SIGHT_RANGE);
+        const tip = this._clampRayToMap(sim, st.x, st.y, this.aimState.angle, coneDist);
+        this.aimState.tx = tip.x;
+        this.aimState.ty = tip.y;
+        this.aimState.clamped = false;
+        this.world.drawTargetingPreview(r, st, tip.x, tip.y, null, pull.tool);
+      }
+
+      const estOrder = pull.tool === 'overwatch'
+        ? { type: 'overwatch', angle: this.aimState.angle, dur: Math.min(2.0, pull.remTime) }
+        : { type: 'fire', tx: this.aimState.tx, ty: this.aimState.ty };
+      dur = orderDuration(r, estOrder, st).dur;
     }
 
     const baseLocal = this.world.simToArenaLocal(this.aimState.tx, this.aimState.ty, 0.02);
     this.aimHandle.baseRing.position.set(baseLocal.x, baseLocal.y + 0.003, baseLocal.z);
 
     const anchorLocal = this.world.simToArenaLocal(this.aimState.tx, this.aimState.ty, 0.06);
-    const delta = new THREE.Vector3().subVectors(localPt, anchorLocal);
-    const len = Math.max(0.002, delta.length());
+    _tmpDelta.subVectors(_tmpV1, anchorLocal);
+    const len = Math.max(0.002, _tmpDelta.length());
     this.elasticString.visible = true;
-    this.elasticString.position.copy(anchorLocal).addScaledVector(delta, 0.5);
-    this.elasticString.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.clone().normalize());
+    this.elasticString.position.copy(anchorLocal).addScaledVector(_tmpDelta, 0.5);
+    _tmpV2.copy(_tmpDelta).divideScalar(len);
+    this.elasticString.quaternion.setFromUnitVectors(_tmpUp, _tmpV2);
 
     const stretchFactor = clamped ? Math.min(2.4, 1 + len * 3.0) : 1.0;
     const thickness = THREE.MathUtils.clamp(1.15 / Math.sqrt(stretchFactor), 0.55, 1.15);
     this.elasticString.scale.set(thickness, len, thickness);
 
-    const defaultHex = pull.isGrenade ? 0xffaa33 : (pull.tool === 'overwatch' ? 0xffd84a : 0x33ff77);
+    const defaultHex = pull.isDeploy
+      ? (pull.tool === 'airstrike' ? 0xff3b3b : pull.tool === 'robohound' ? 0x4eff91 : 0x33ddff)
+      : (pull.isGrenade ? 0xffaa33 : (pull.tool === 'overwatch' ? 0xffd84a : 0x33ff77));
     const colHex = clamped ? 0xffd54f : defaultHex;
     this.stringMat.color.setHex(colHex);
     this.aimHandle.ringMat.color.setHex(colHex);
 
-    const estOrder = pull.tool === 'overwatch'
-      ? { type: 'overwatch', angle: this.aimState.angle, dur: Math.min(2.0, pull.remTime) }
-      : { type: 'fire', tx: this.aimState.tx, ty: this.aimState.ty };
-    const { dur } = orderDuration(r, estOrder, st);
     return {
       clamped,
       dur,
-      rem: pull.remTime,
-      valid: true,
+      rem: pull.remTime || 0,
+      valid: pull.isDeploy ? this.aimState.valid : true,
       invalid: false,
-      robotName: r.name,
+      robotName,
     };
   }
 
@@ -912,6 +1134,18 @@ export class HandlePlanner {
     this.lastAimPreviewSig = '';
 
     if (!pull || !state || !sim) return null;
+    if (pull.isDeploy) {
+      if (!state.valid) return null;
+      return {
+        deployKind: pull.tool,
+        tx: state.tileX,
+        ty: state.tileY,
+        x: state.tx,
+        y: state.ty,
+        tool: pull.tool,
+      };
+    }
+
     const r = sim.entity(pull.robotId);
     if (!r || !r.alive) return null;
 
