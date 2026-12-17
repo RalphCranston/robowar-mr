@@ -995,6 +995,33 @@ export function createElectroBotModel(teamHex, theme = 'suburbs', opts = {}) {
     const boxMat = new THREE.MeshStandardMaterial({ color: 0x3b6ea5, roughness: 0.6, metalness: 0.25 });
     mesh(bevelBox(0.86, 0.76, 0.86, 0.04), boxMat, 0, 0.38, 0, camoGroup);
     mesh(bevelBox(0.88, 0.12, 0.88, 0.01), M.hazard, 0, 0.62, 0, camoGroup);
+  } else if (theme === 'office') {
+    // Office Floor: Camouflaged as a corporate office copier / printer unit
+    const housingMat = new THREE.MeshLambertMaterial({ color: 0xd2d6dc });
+    const lidMat = new THREE.MeshLambertMaterial({ color: 0x242830 });
+    const trayMat = new THREE.MeshLambertMaterial({ color: 0x484e58 });
+    const ledMat = new THREE.MeshLambertMaterial({ color: 0x00f0ff, emissive: 0x00c4dd });
+    const paperMat = new THREE.MeshLambertMaterial({ color: 0xf5f7fa });
+    const panelMat = new THREE.MeshLambertMaterial({ color: 0x323740 });
+
+    // Main lower pedestal and paper drawer base
+    mesh(bevelBox(0.72, 0.44, 0.62, 0.03), housingMat, 0, 0.22, 0, camoGroup);
+    // Dark base plinth
+    mesh(bevelBox(0.74, 0.06, 0.64, 0.015), lidMat, 0, 0.03, 0, camoGroup);
+    // Upper scanning & printing engine section
+    mesh(bevelBox(0.72, 0.22, 0.62, 0.025), housingMat, 0, 0.55, 0, camoGroup);
+    // Dark scanner platen lid on top
+    mesh(bevelBox(0.68, 0.04, 0.58, 0.015), lidMat, 0, 0.68, 0, camoGroup);
+    // Automatic document feeder on top of scanner
+    mesh(bevelBox(0.44, 0.07, 0.40, 0.015), housingMat, -0.04, 0.73, 0, camoGroup);
+    // Angled touch control panel on front right
+    mesh(bevelBox(0.18, 0.06, 0.16, 0.01), panelMat, 0.22, 0.69, 0.22, camoGroup);
+    // Cyan status LED indicator on control panel
+    mesh(box(0.04, 0.02, 0.04), ledMat, 0.22, 0.73, 0.26, camoGroup);
+    // Side paper exit / sorter tray
+    mesh(bevelBox(0.24, 0.03, 0.38, 0.01), trayMat, 0.44, 0.48, 0, camoGroup);
+    // Printed paper sheet stack resting on tray
+    mesh(bevelBox(0.18, 0.02, 0.30, 0.005), paperMat, 0.42, 0.50, 0, camoGroup);
   } else {
     // Suburbs: Camouflaged as a rusted junk car
     const carMat = new THREE.MeshStandardMaterial({ color: 0x8c3b2f, roughness: 0.72, metalness: 0.25 });

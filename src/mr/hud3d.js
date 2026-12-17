@@ -471,7 +471,7 @@ export class TabletopHud3D {
     });
 
     // Utility strip labels
-    const themeShort = { suburbs: 'SUBURBS', japan: 'SAKURA', oilrig: 'OIL RIG' }[sim.map.theme] || 'SUBURBS';
+    const themeShort = { suburbs: 'SUBURBS', japan: 'SAKURA', oilrig: 'OIL RIG', office: 'OFFICE' }[sim.map.theme] || 'SUBURBS';
     const modeShort = { survival: 'SURVIVAL', storm: 'STORM', ctf: 'CTF', hostage: 'HOSTAGE', treasure: 'TREASURE' }[sim.mode] || 'SURVIVAL';
     this._setBtn('theme', { label: `MAP: ${themeShort}` });
     this._setBtn('mode', { label: `MODE: ${modeShort}` });

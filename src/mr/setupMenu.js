@@ -498,16 +498,16 @@ export class SetupMenu {
       }, x, -0.036, this.settingsGroup);
     });
 
-    const themes = ['suburbs', 'japan', 'oilrig'];
+    const themes = ['suburbs', 'japan', 'oilrig', 'office'];
     themes.forEach((t, idx) => {
-      const x = -0.175 + idx * 0.175;
+      const x = -0.204 + idx * 0.136;
       this._addBtn({
         id: `setup_theme_${t}`,
-        w: 0.160,
+        w: 0.128,
         h: 0.044,
         label: MAP_THEMES[t].name.toUpperCase(),
         accent: '#3dd598',
-        texW: 256,
+        texW: 220,
         texH: 96,
       }, x, 0.026, this.settingsGroup);
     });
@@ -699,7 +699,7 @@ export class SetupMenu {
       const b = this.btnMap.get(`setup_mode_${m}`);
       if (b) { b.visible = isSettings; b.active = this.matchCfg.mode === m; b.hovered = this.hoverBtnId === b.id; paintKeycap(b); }
     }
-    for (const t of ['suburbs', 'japan', 'oilrig']) {
+    for (const t of ['suburbs', 'japan', 'oilrig', 'office']) {
       const b = this.btnMap.get(`setup_theme_${t}`);
       if (b) { b.visible = isSettings; b.active = this.matchCfg.theme === t; b.hovered = this.hoverBtnId === b.id; paintKeycap(b); }
     }

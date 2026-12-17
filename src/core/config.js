@@ -40,9 +40,13 @@ export const MAP_THEMES = {
     name: 'Deepwater Rig-09',
     desc: 'Flaming offshore oil rig in the ocean with derricks, fuel tanks & steel catwalks.',
   },
+  office: {
+    name: 'Office Floor',
+    desc: 'Ceiling-less corporate skyscraper floor with offices, hallways, conference room & breakroom.',
+  },
   random: {
     name: 'Random Theater',
-    desc: 'Selects one of the three arenas at random based on the match seed.',
+    desc: 'Selects one of the four arenas at random based on the match seed.',
   },
 };
 

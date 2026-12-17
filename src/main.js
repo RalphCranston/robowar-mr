@@ -100,7 +100,7 @@ window.addEventListener('keydown', unlockAudio);
 // ============================================================================
 // RoboWar Match State & Lifecycle
 // ============================================================================
-const THEME_CYCLE = ['suburbs', 'japan', 'oilrig'];
+const THEME_CYCLE = ['suburbs', 'japan', 'oilrig', 'office'];
 const MODE_CYCLE = ['survival', 'storm', 'ctf', 'hostage', 'treasure'];
 const DIFF_CYCLE = ['easy', 'normal', 'hard'];
 const CTRL_CYCLE = ['cpu', 'human'];
@@ -131,6 +131,15 @@ const matchCfg = {
   ],
   seed: Math.floor(Math.random() * 1e6),
 };
+
+function updateDesktopTableVisibility() {
+  if (renderer.xr && renderer.xr.isPresenting) {
+    desktopTable.visible = false;
+  } else {
+    desktopTable.visible = matchCfg.theme !== 'office';
+  }
+}
+updateDesktopTableVisibility();
 
 let viewerTeam = 0;
 let sim = null;
@@ -516,6 +525,7 @@ function startNewMatch(reseed = true, customClasses = null) {
 
   setupMenu.setVisible(false);
   world.worldRoot.visible = true;
+  updateDesktopTableVisibility();
 
   const map = generateMap(matchCfg.seed, teams.length, matchCfg.mode, matchCfg.theme, matchCfg.mapSize);
   sim = new Sim({
@@ -590,6 +600,7 @@ function initNetMatchFromPayload(payload) {
   confirmDialog.close();
   const wasSetup = phase === 'setup';
   Object.assign(matchCfg, payload.matchCfg || {});
+  updateDesktopTableVisibility();
   const toRoster = (list, teamNum) => list.map((cls, i) => ({
     cls,
     name: ROBOT_NAMES[((teamNum * 7) + i) % ROBOT_NAMES.length],
@@ -1063,6 +1074,7 @@ function handleSetupAction(hit) {
     }
     if (id.startsWith('setup_theme_')) {
       matchCfg.theme = id.slice(12);
+      updateDesktopTableVisibility();
       audio.ui();
       setupMenu.syncUI();
       if (audioUnlocked) music.play(matchCfg.theme);
@@ -1341,6 +1353,7 @@ function handleHudButton(id) {
       }
       const idx = (THEME_CYCLE.indexOf(matchCfg.theme) + 1) % THEME_CYCLE.length;
       matchCfg.theme = THEME_CYCLE[idx];
+      updateDesktopTableVisibility();
       audio.ui('ok');
       if (netplay.isConnected()) startNewNetMatch(true);
       else startNewMatch(true);
@@ -2559,7 +2572,7 @@ btnEnter.addEventListener('click', async () => {
     currentSession = session;
     session.addEventListener('end', () => {
       currentSession = null;
-      desktopTable.visible = true;
+      updateDesktopTableVisibility();
       document.getElementById('overlay').style.display = 'flex';
       btnEnter.textContent = 'Enter Mixed Reality';
     });
@@ -2568,7 +2581,7 @@ btnEnter.addEventListener('click', async () => {
     await renderer.xr.setSession(session);
     try { renderer.xr.setFoveation(1.0); } catch {}
     renderer.setClearColor(0x000000, 0);
-    desktopTable.visible = false;
+    updateDesktopTableVisibility();
     document.getElementById('overlay').style.display = 'none';
     placementCountdown = 8;
   } catch (err) {

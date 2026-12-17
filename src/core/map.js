@@ -19,7 +19,7 @@ export const CRATE_KIND = {
   BARRIER: 2,   // Suburbs: tires/jersey wall | Japan: bamboo/stone fence | Oilrig: blast shield bulkhead
 };
 
-export const THEME_LIST = ['suburbs', 'japan', 'oilrig'];
+export const THEME_LIST = ['suburbs', 'japan', 'oilrig', 'office'];
 
 export function mulberry32(seed) {
   let a = seed >>> 0;
@@ -434,6 +434,48 @@ function tryGenerate(seed, numTeams, mode, theme, S = MAP_SIZE) {
     for (const [hx, hy, hw, hh] of oceanHoles) {
       fillGroundRect(hx, hy, hx + hw - 1, hy + hh - 1, GROUND.OCEAN_HOLE);
     }
+  } else if (theme === 'office') {
+    // Office Floor Ground Zones:
+    // GROUND.GRASS: Commercial office carpet grid (private offices & cubicle bullpen - base fill)
+    // GROUND.ROAD: Main 3-tile wide north-south & east-west hallway carpet runners
+    fillGroundRect(1, mid - 1, S - 2, mid + 1, GROUND.ROAD);
+    fillGroundRect(mid - 1, 1, mid + 1, S - 2, GROUND.ROAD);
+    if (off > 0) {
+      fillGroundRect(8, 2, 10, S - 3, GROUND.ROAD);
+      fillGroundRect(S - 11, 2, S - 9, S - 3, GROUND.ROAD);
+      fillGroundRect(2, 8, S - 3, 10, GROUND.ROAD);
+      fillGroundRect(2, S - 11, S - 3, S - 9, GROUND.ROAD);
+    }
+
+    // GROUND.SIDEWALK: Executive corner suites & reception/lobby carpet accents
+    fillGroundRect(2 + off, 8 + off, 10 + off, 17 + off, GROUND.SIDEWALK);
+    fillGroundRect(8 + off, 2 + off, 17 + off, 7 + off, GROUND.SIDEWALK);
+    fillGroundRect(2 + off, 21 + off, 10 + off, 30 + off, GROUND.SIDEWALK);
+    fillGroundRect(21 + off, 2 + off, 31 + off, 7 + off, GROUND.SIDEWALK);
+    fillGroundRect(21 + off, 33 + off, 30 + off, 37 + off, GROUND.SIDEWALK);
+    if (off > 0) {
+      fillGroundRect(2, 2, 7, 7, GROUND.SIDEWALK);
+      fillGroundRect(S - 8, 2, S - 3, 7, GROUND.SIDEWALK);
+      fillGroundRect(2, S - 8, 7, S - 3, GROUND.SIDEWALK);
+      fillGroundRect(S - 8, S - 8, S - 3, S - 3, GROUND.SIDEWALK);
+    }
+
+    // GROUND.PARKING: Open breakroom & vending lounge checkered tile floor
+    fillGroundRect(21 + off, 8 + off, 31 + off, 17 + off, GROUND.PARKING);
+    if (off > 0) {
+      fillGroundRect(S - 20, S - 20, S - 12, S - 12, GROUND.PARKING);
+    }
+
+    // GROUND.PLAZA: Central meeting / conference room walnut/slate rug zone
+    fillGroundRect(15 + off, 15 + off, 24 + off, 24 + off, GROUND.PLAZA);
+
+    // GROUND.DIRT: Copy/mail bay & utility alcove tile
+    fillGroundRect(11 + off, 8 + off, 17 + off, 17 + off, GROUND.DIRT);
+    fillGroundRect(11 + off, 21 + off, 17 + off, 30 + off, GROUND.DIRT);
+    if (off > 0) {
+      fillGroundRect(12, S - 20, 18, S - 12, GROUND.DIRT);
+      fillGroundRect(S - 20, 12, S - 12, 18, GROUND.DIRT);
+    }
   }
 
   // Stamp Team Bases & connecting road spurs
@@ -611,6 +653,28 @@ function tryGenerate(seed, numTeams, mode, theme, S = MAP_SIZE) {
       addBuilding('flarestack', 22 + off, 15 + off, 3, 3, { style: 1 });
       addBuilding('flarestack', 15 + off, 22 + off, 3, 3, { style: 2 });
       addBuilding('derrick', 22 + off, 22 + off, 3, 3, { style: 1 });
+    } else if (theme === 'office') {
+      // Central Meeting / Conference Room walnut/slate rug zone:
+      // Thin 1-tile TILE.WALL interior drywall partitions with guaranteed 2-tile wide open doorways into main hallways
+      for (let i = c0; i <= c1; i++) {
+        const isDoor = (i === mid || i === mid + 1);
+        if (!isDoor) {
+          map.set(i, c0, TILE.WALL);
+          map.set(i, c1, TILE.WALL);
+          map.set(c0, i, TILE.WALL);
+          map.set(c1, i, TILE.WALL);
+        }
+      }
+      map.buildings.push({ kind: 'compound_wall', x: c0, y: c0, w: c1 - c0 + 1, h: c1 - c0 + 1, rot: 0, style: 0 });
+      // Conference table segments (CRATE_KIND.BARRIER) and chairs / corner plants
+      tryPlaceCover(17 + off, 17 + off, CRATE_KIND.BARRIER, 0);
+      tryPlaceCover(22 + off, 17 + off, CRATE_KIND.BARRIER, 0);
+      tryPlaceCover(17 + off, 22 + off, CRATE_KIND.BARRIER, 1);
+      tryPlaceCover(22 + off, 22 + off, CRATE_KIND.BARRIER, 1);
+      map.buildings.push({ kind: 'office_plant', x: 16 + off, y: 16 + off, w: 1, h: 1, rot: 0, style: 0 });
+      map.buildings.push({ kind: 'office_plant', x: 23 + off, y: 16 + off, w: 1, h: 1, rot: 0, style: 1 });
+      map.buildings.push({ kind: 'office_plant', x: 16 + off, y: 23 + off, w: 1, h: 1, rot: 0, style: 2 });
+      map.buildings.push({ kind: 'office_plant', x: 23 + off, y: 23 + off, w: 1, h: 1, rot: 0, style: 3 });
     }
 
     tryPlaceCover(18 + off, 18 + off, CRATE_KIND.BARRIER, 0);
@@ -839,6 +903,162 @@ function tryGenerate(seed, numTeams, mode, theme, S = MAP_SIZE) {
         addBuilding('flarestack', x, y, w, h, { style: st });
       }
     }
+
+  } else if (theme === 'office') {
+    // -----------------------------------------------------------------------
+    // Theme 4: Office Floor — Ceiling-less Walkable Rooms & Thin Drywall Partitions
+    // Guaranteed 2-tile wide open doorways connecting rooms into 3-tile main hallways
+    // -----------------------------------------------------------------------
+    const addDrywallSegment = (x0, y0, x1, y1, door0, door1) => {
+      const isHoriz = y0 === y1;
+      if (isHoriz) {
+        const y = y0;
+        for (let x = x0; x <= x1; x++) {
+          if (isReservedForBase(x, y)) continue;
+          if (x >= door0 && x <= door1) continue; // Guaranteed 2-tile wide open doorway
+          map.set(x, y, TILE.WALL);
+        }
+        map.buildings.push({ kind: 'compound_wall', x: x0, y, w: x1 - x0 + 1, h: 1, rot: 0, style: 0 });
+      } else {
+        const x = x0;
+        for (let y = y0; y <= y1; y++) {
+          if (isReservedForBase(x, y)) continue;
+          if (y >= door0 && y <= door1) continue; // Guaranteed 2-tile wide open doorway
+          map.set(x, y, TILE.WALL);
+        }
+        map.buildings.push({ kind: 'compound_wall', x, y: y0, w: 1, h: y1 - y0 + 1, rot: 1, style: 0 });
+      }
+    };
+
+    // 1. Breakroom & Vending Lounge (Top-Right: 21+off..31+off, 8+off..17+off)
+    addDrywallSegment(21 + off, 8 + off, 31 + off, 8 + off, 28 + off, 29 + off);
+    addDrywallSegment(21 + off, 8 + off, 21 + off, 17 + off, 12 + off, 13 + off);
+    addDrywallSegment(21 + off, 17 + off, 31 + off, 17 + off, 25 + off, 26 + off);
+
+    // Vending machines along breakroom north wall tiles, backed by/marked as TILE.WALL
+    map.set(24 + off, 8 + off, TILE.WALL);
+    map.set(25 + off, 8 + off, TILE.WALL);
+    map.buildings.push({ kind: 'office_vending', x: 24 + off, y: 8 + off, w: 1, h: 1, rot: 0, style: 0 });
+    map.buildings.push({ kind: 'office_vending', x: 25 + off, y: 8 + off, w: 1, h: 1, rot: 0, style: 1 });
+
+    // Breakroom cafe tables, coffee counter, water cooler
+    tryPlaceCover(24 + off, 12 + off, CRATE_KIND.CRATE, 0);
+    tryPlaceCover(28 + off, 12 + off, CRATE_KIND.CRATE, 0);
+    tryPlaceCover(30 + off, 10 + off, CRATE_KIND.CRATE, 1);
+    tryPlaceCover(28 + off, 15 + off, CRATE_KIND.CRATE, 0);
+    map.buildings.push({ kind: 'office_plant', x: 30 + off, y: 15 + off, w: 1, h: 1, rot: 0, style: 0 });
+
+    // 2. Top-Right Executive Corner Suite & Private Office (21+off..31+off, 2+off..7+off)
+    addDrywallSegment(21 + off, 2 + off, 21 + off, 8 + off, 4 + off, 5 + off);
+    addDrywallSegment(26 + off, 2 + off, 26 + off, 7 + off, 4 + off, 5 + off);
+    tryPlaceCover(24 + off, 4 + off, CRATE_KIND.CAR, 0);
+    tryPlaceCover(29 + off, 4 + off, CRATE_KIND.CAR, 0);
+    tryPlaceCover(29 + off, 2 + off, CRATE_KIND.CRATE, 1);
+    map.buildings.push({ kind: 'office_plant', x: 22 + off, y: 3 + off, w: 1, h: 1, rot: 0, style: 1 });
+
+    // 3. Top-Left Reception Lobby & Executive Suite (2+off..10+off, 8+off..17+off)
+    addDrywallSegment(2 + off, 8 + off, 10 + off, 8 + off, 5 + off, 6 + off);
+    addDrywallSegment(10 + off, 8 + off, 10 + off, 17 + off, 12 + off, 13 + off);
+    addDrywallSegment(2 + off, 17 + off, 10 + off, 17 + off, 5 + off, 6 + off);
+    tryPlaceCover(6 + off, 12 + off, CRATE_KIND.CAR, 0);
+    tryPlaceCover(3 + off, 10 + off, CRATE_KIND.CRATE, 1);
+    tryPlaceCover(8 + off, 15 + off, CRATE_KIND.CRATE, 0);
+    map.buildings.push({ kind: 'office_plant', x: 3 + off, y: 15 + off, w: 1, h: 1, rot: 0, style: 2 });
+
+    // 4. Top-Left Copy/Mail Bay & North Office (11+off..17+off, 8+off..17+off)
+    addDrywallSegment(11 + off, 17 + off, 17 + off, 17 + off, 13 + off, 14 + off);
+    addDrywallSegment(17 + off, 8 + off, 17 + off, 17 + off, 12 + off, 13 + off);
+    addDrywallSegment(11 + off, 8 + off, 17 + off, 8 + off, 13 + off, 14 + off);
+    addDrywallSegment(17 + off, 2 + off, 17 + off, 8 + off, 4 + off, 5 + off);
+    tryPlaceCover(14 + off, 11 + off, CRATE_KIND.CRATE, 0);
+    tryPlaceCover(14 + off, 14 + off, CRATE_KIND.CRATE, 0);
+    tryPlaceCover(12 + off, 12 + off, CRATE_KIND.BARRIER, 1);
+    tryPlaceCover(14 + off, 4 + off, CRATE_KIND.CAR, 0);
+    tryPlaceCover(12 + off, 3 + off, CRATE_KIND.CRATE, 1);
+
+    // 5. Bottom-Left Executive Suite & Utility / IT Server Bay (2+off..17+off, 21+off..30+off)
+    addDrywallSegment(2 + off, 21 + off, 10 + off, 21 + off, 5 + off, 6 + off);
+    addDrywallSegment(11 + off, 21 + off, 17 + off, 21 + off, 13 + off, 14 + off);
+    addDrywallSegment(10 + off, 21 + off, 10 + off, 30 + off, 25 + off, 26 + off);
+    addDrywallSegment(17 + off, 21 + off, 17 + off, 30 + off, 25 + off, 26 + off);
+    addDrywallSegment(10 + off, 30 + off, 17 + off, 30 + off, 13 + off, 14 + off);
+    tryPlaceCover(6 + off, 25 + off, CRATE_KIND.CAR, 0);
+    tryPlaceCover(3 + off, 23 + off, CRATE_KIND.CRATE, 1);
+    tryPlaceCover(14 + off, 24 + off, CRATE_KIND.CRATE, 0);
+    tryPlaceCover(14 + off, 27 + off, CRATE_KIND.CRATE, 0);
+    tryPlaceCover(12 + off, 25 + off, CRATE_KIND.BARRIER, 1);
+    map.buildings.push({ kind: 'office_plant', x: 3 + off, y: 28 + off, w: 1, h: 1, rot: 0, style: 3 });
+
+    // 6. Bottom-Right Cubicle Bullpen (21+off..31+off, 21+off..32+off)
+    addDrywallSegment(21 + off, 21 + off, 31 + off, 21 + off, 25 + off, 26 + off);
+    addDrywallSegment(21 + off, 21 + off, 21 + off, 31 + off, 25 + off, 26 + off);
+    addDrywallSegment(31 + off, 21 + off, 31 + off, 32 + off, 26 + off, 27 + off);
+    addDrywallSegment(21 + off, 32 + off, 31 + off, 32 + off, 25 + off, 26 + off);
+
+    // Bullpen workstation pods: dividers (BARRIER), desks (CAR), filing cabinets (CRATE)
+    tryPlaceCover(24 + off, 24 + off, CRATE_KIND.BARRIER, 0);
+    tryPlaceCover(25 + off, 24 + off, CRATE_KIND.CAR, 0);
+    tryPlaceCover(24 + off, 25 + off, CRATE_KIND.CRATE, 1);
+
+    tryPlaceCover(28 + off, 24 + off, CRATE_KIND.BARRIER, 0);
+    tryPlaceCover(29 + off, 24 + off, CRATE_KIND.CAR, 0);
+    tryPlaceCover(28 + off, 25 + off, CRATE_KIND.CRATE, 1);
+
+    tryPlaceCover(24 + off, 28 + off, CRATE_KIND.BARRIER, 0);
+    tryPlaceCover(25 + off, 28 + off, CRATE_KIND.CAR, 0);
+    tryPlaceCover(24 + off, 29 + off, CRATE_KIND.CRATE, 1);
+
+    tryPlaceCover(28 + off, 28 + off, CRATE_KIND.BARRIER, 0);
+    tryPlaceCover(29 + off, 28 + off, CRATE_KIND.CAR, 0);
+    tryPlaceCover(28 + off, 29 + off, CRATE_KIND.CRATE, 1);
+    tryPlaceCover(26 + off, 26 + off, CRATE_KIND.CRATE, 0);
+    map.buildings.push({ kind: 'office_plant', x: 22 + off, y: 22 + off, w: 1, h: 1, rot: 0, style: 0 });
+
+    // 7. Hallway tactical cover & crossroad corner plant accents
+    tryPlaceCover(14 + off, mid - 1, CRATE_KIND.BARRIER, 0);
+    tryPlaceCover(25 + off, mid + 1, CRATE_KIND.BARRIER, 0);
+    tryPlaceCover(mid - 1, 14 + off, CRATE_KIND.CRATE, 1);
+    tryPlaceCover(mid + 1, 25 + off, CRATE_KIND.CRATE, 1);
+    map.buildings.push({ kind: 'office_plant', x: mid - 2, y: mid - 2, w: 1, h: 1, rot: 0, style: 1 });
+    map.buildings.push({ kind: 'office_plant', x: mid + 2, y: mid - 2, w: 1, h: 1, rot: 0, style: 2 });
+    map.buildings.push({ kind: 'office_plant', x: mid - 2, y: mid + 2, w: 1, h: 1, rot: 0, style: 3 });
+    map.buildings.push({ kind: 'office_plant', x: mid + 2, y: mid + 2, w: 1, h: 1, rot: 0, style: 0 });
+
+    // 8. Large (56x56) Outer Ring Offices & Accents
+    if (off > 0) {
+      addDrywallSegment(12, 5, 22, 5, 16, 17);
+      addDrywallSegment(S - 23, 5, S - 13, 5, S - 18, S - 17);
+      tryPlaceCover(14, 3, CRATE_KIND.CAR, 0);
+      tryPlaceCover(18, 3, CRATE_KIND.CRATE, 0);
+      tryPlaceCover(S - 20, 3, CRATE_KIND.CAR, 0);
+      tryPlaceCover(S - 16, 3, CRATE_KIND.CRATE, 0);
+
+      addDrywallSegment(12, S - 6, 22, S - 6, 16, 17);
+      addDrywallSegment(S - 23, S - 6, S - 13, S - 6, S - 18, S - 17);
+      tryPlaceCover(14, S - 4, CRATE_KIND.CAR, 0);
+      tryPlaceCover(18, S - 4, CRATE_KIND.CRATE, 0);
+      tryPlaceCover(S - 20, S - 4, CRATE_KIND.CAR, 0);
+      tryPlaceCover(S - 16, S - 4, CRATE_KIND.CRATE, 0);
+
+      addDrywallSegment(5, 12, 5, 22, 16, 17);
+      addDrywallSegment(5, S - 23, 5, S - 13, S - 18, S - 17);
+      tryPlaceCover(3, 14, CRATE_KIND.CAR, 1);
+      tryPlaceCover(3, 18, CRATE_KIND.CRATE, 1);
+      tryPlaceCover(3, S - 20, CRATE_KIND.CAR, 1);
+      tryPlaceCover(3, S - 16, CRATE_KIND.CRATE, 1);
+
+      addDrywallSegment(S - 6, 12, S - 6, 22, 16, 17);
+      addDrywallSegment(S - 6, S - 23, S - 6, S - 13, S - 18, S - 17);
+      tryPlaceCover(S - 4, 14, CRATE_KIND.CAR, 1);
+      tryPlaceCover(S - 4, 18, CRATE_KIND.CRATE, 1);
+      tryPlaceCover(S - 4, S - 20, CRATE_KIND.CAR, 1);
+      tryPlaceCover(S - 4, S - 16, CRATE_KIND.CRATE, 1);
+
+      map.buildings.push({ kind: 'office_plant', x: 6, y: 6, w: 1, h: 1, rot: 0, style: 1 });
+      map.buildings.push({ kind: 'office_plant', x: S - 7, y: 6, w: 1, h: 1, rot: 0, style: 2 });
+      map.buildings.push({ kind: 'office_plant', x: 6, y: S - 7, w: 1, h: 1, rot: 0, style: 3 });
+      map.buildings.push({ kind: 'office_plant', x: S - 7, y: S - 7, w: 1, h: 1, rot: 0, style: 0 });
+    }
   }
 
   // Symmetric tactical barricades outside all base portals & along avenues
@@ -876,7 +1096,7 @@ function tryGenerate(seed, numTeams, mode, theme, S = MAP_SIZE) {
     if (df[map.idx(Math.floor(b.flagX), Math.floor(b.flagY))] < 0) return null;
   }
 
-  const fallbackKind = theme === 'japan' ? 'sakura' : theme === 'oilrig' ? 'pipestack' : 'dead_tree';
+  const fallbackKind = theme === 'japan' ? 'sakura' : theme === 'oilrig' ? 'pipestack' : (theme === 'office' ? 'office_plant' : 'dead_tree');
   for (let y = 1; y < S - 1; y++) {
     for (let x = 1; x < S - 1; x++) {
       const gt = map.getGround(x, y);
