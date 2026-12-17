@@ -325,12 +325,11 @@ export class PalmHud {
     this._addBtn({ id: 'ready_handoff', w: 0.270, h: 0.056, label: 'START TURN ▸', sub: 'READY TO PLAN', accent: '#28d17c', texW: 380, texH: 112 }, 0, 0.008);
 
     // Bottom Screen Bar
-    this._addBtn({ id: 'music', w: 0.100, h: 0.036, label: 'MUSIC', sub: 'ON', accent: '#3dd598', texW: 220, texH: 100 }, -0.105, -0.090);
-    this._addBtn({ id: 'point_move', w: 0.102, h: 0.036, label: 'PT MOVE', sub: 'OFF', accent: '#35d0ff', texW: 220, texH: 100 }, 0, -0.090);
-    this._addBtn({ id: 'more_options', w: 0.100, h: 0.036, label: 'MORE ▸', sub: 'OPTIONS', accent: '#647d9b', texW: 220, texH: 100 }, 0.105, -0.090);
+    this._addBtn({ id: 'music', w: 0.120, h: 0.036, label: 'MUSIC', sub: 'ON', accent: '#3dd598', texW: 240, texH: 100 }, -0.068, -0.090);
+    this._addBtn({ id: 'more_options', w: 0.120, h: 0.036, label: 'MORE ▸', sub: 'OPTIONS', accent: '#647d9b', texW: 240, texH: 100 }, 0.068, -0.090);
 
     // More Options Page Controls
-    this._addBtn({ id: 'recenter', w: 0.100, h: 0.038, label: 'RESET VIEW', sub: 'TABLE', accent: '#3dd598', texW: 240, texH: 100 }, 0.105, 0.028);
+    this._addBtn({ id: 'recenter', w: 0.120, h: 0.038, label: 'RESET VIEW', sub: 'TABLE', accent: '#3dd598', texW: 240, texH: 100 }, 0.080, 0.028);
     this._addBtn({ id: 'theme', w: 0.100, h: 0.038, label: 'MAP', sub: 'SUBURBS', accent: '#4fc3ff', texW: 240, texH: 100 }, -0.105, -0.020);
     this._addBtn({ id: 'mode', w: 0.100, h: 0.038, label: 'MODE', sub: 'SURVIVAL', accent: '#5c9cff', texW: 240, texH: 100 }, 0, -0.020);
     this._addBtn({ id: 'setup', w: 0.100, h: 0.038, label: 'QUIT GAME', sub: 'TO SETUP', accent: '#ffb74d', texW: 240, texH: 100 }, 0.105, -0.020);
@@ -528,7 +527,7 @@ export class PalmHud {
     }
   }
 
-  updateState({ phase, sim, viewerTeam, selectedId, tool, execPaused, execSpeed, pullTelemetry = null, hintText = '', perfText = '', matchCfg = null, musicEnabled = true, pointToMoveEnabled = false }) {
+  updateState({ phase, sim, viewerTeam, selectedId, tool, execPaused, execSpeed, pullTelemetry = null, hintText = '', perfText = '', matchCfg = null, musicEnabled = true }) {
     if (!sim || phase === 'setup') {
       this.root.visible = false;
       this.page = 'main';
@@ -603,16 +602,13 @@ export class PalmHud {
 
     this._setVisible(['more_options'], isMain);
     this._setVisible(['recenter', 'theme', 'mode', 'setup', 'back_main'], !isMain);
-    this._setVisible(['music', 'point_move'], true);
+    this._setVisible(['music'], true);
 
     const musicBtn = this.btnMap.get('music');
-    const ptBtn = this.btnMap.get('point_move');
     if (isMain) {
-      musicBtn.group.position.set(-0.105, -0.090, 0.004);
-      ptBtn.group.position.set(0, -0.090, 0.004);
+      musicBtn.group.position.set(-0.068, -0.090, 0.004);
     } else {
-      musicBtn.group.position.set(-0.105, 0.028, 0.004);
-      ptBtn.group.position.set(0, 0.028, 0.004);
+      musicBtn.group.position.set(-0.080, 0.028, 0.004);
     }
 
     this._updateBtn('music', {
@@ -620,12 +616,6 @@ export class PalmHud {
       sub: musicEnabled ? 'ON' : 'OFF',
       active: musicEnabled,
       accent: musicEnabled ? '#28d17c' : '#647d9b',
-    });
-    this._updateBtn('point_move', {
-      label: 'PT MOVE',
-      sub: pointToMoveEnabled ? 'ON' : 'OFF',
-      active: pointToMoveEnabled,
-      accent: pointToMoveEnabled ? '#35d0ff' : '#647d9b',
     });
 
     if (isPlan) {

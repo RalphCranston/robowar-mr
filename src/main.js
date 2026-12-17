@@ -146,14 +146,24 @@ let prePlanSnap = null;
 let isReplay = false;
 let hintText = '';
 let pullTelemetry = null;
-let pointToMoveEnabled = false;
 let planSyncDirty = true;
 
+let netLocalTeam = 0;
+let netWaitProgress = '';
 let localTurnDeploys = [];
 const netPendingTurns = new Map();
 const netReadyNext = new Map();
 
 const setupMenu = new SetupMenu(arenaRoot, matchCfg);
+
+function getAliveNetTeams() {
+  if (!sim) return [];
+  const res = [];
+  for (let i = 0; i < sim.teams.length; i++) {
+    if (!sim.teams[i].eliminated) res.push(i);
+  }
+  return res;
+}
 
 function syncGuestSquadIfNeeded() {
   if (netplay.isConnected() && netplay.role === 'guest') {
@@ -161,10 +171,57 @@ function syncGuestSquadIfNeeded() {
   }
 }
 
+function checkHostTurnReady(turn) {
+  if (!sim || netplay.role !== 'host') return;
+  const pkt = netPendingTurns.get(turn);
+  if (!pkt) return;
+  const needed = getAliveNetTeams();
+  const readyCount = needed.filter(t => Boolean(pkt[t])).length;
+  netWaitProgress = `${readyCount}/${needed.length} READY`;
+
+  if (readyCount >= needed.length) {
+    const packets = needed.map(t => pkt[t]);
+    netPendingTurns.delete(turn);
+    netplay.send({ type: 'turn_bundle', turn, packets });
+    launchNetTurnBundle(packets);
+  } else {
+    netplay.send({ type: 'turn_progress', turn, readyCount, neededCount: needed.length });
+    if (phase === 'waiting') {
+      hintText = `WAITING FOR PLAYERS (${readyCount}/${needed.length} READY)...`;
+      updateArenaBanner();
+    } else if (phase === 'plan') {
+      hintText = `${readyCount}/${needed.length} PLAYERS READY`;
+    }
+  }
+}
+
+function checkHostNextTurnReady(turn) {
+  if (!sim || netplay.role !== 'host') return;
+  const readySet = netReadyNext.get(turn);
+  if (!readySet) return;
+  const needed = getAliveNetTeams();
+  const readyCount = needed.filter(t => readySet.has(t)).length;
+  if (readyCount >= needed.length) {
+    netReadyNext.delete(turn);
+    netplay.send({ type: 'start_next_turn', turn });
+    beginPlanning();
+  } else {
+    netWaitProgress = `${readyCount}/${needed.length} READY`;
+    if (phase === 'waiting_next') {
+      hintText = `WAITING FOR PLAYERS (${readyCount}/${needed.length} NEXT)...`;
+      updateArenaBanner();
+    } else if (phase === 'review') {
+      hintText = `${readyCount}/${needed.length} PLAYERS READY FOR NEXT TURN`;
+    }
+  }
+}
+
 function handleNetMessage(msg) {
   if (!msg || typeof msg !== 'object') return;
   switch (msg.type) {
     case 'guest_squad':
+    case 'lobby_update':
+    case 'welcome':
       setupMenu.setNetState(netplay.getSnapshot());
       break;
     case 'match_start':
@@ -173,43 +230,74 @@ function handleNetMessage(msg) {
       }
       break;
     case 'turn_orders': {
-      if (!sim || typeof msg.turn !== 'number') break;
-      const pkt = netPendingTurns.get(msg.turn) || [null, null];
+      if (!sim || netplay.role !== 'host' || typeof msg.turn !== 'number') break;
+      const pkt = netPendingTurns.get(msg.turn) || {};
       pkt[msg.team] = msg;
       netPendingTurns.set(msg.turn, pkt);
       if (msg.turn === sim.turn) {
-        if (!tryLaunchNetTurn() && phase === 'plan') {
-          hintText = 'P2 ORDERS RECEIVED · READY WHEN YOU ARE!';
+        checkHostTurnReady(msg.turn);
+      }
+      break;
+    }
+    case 'turn_progress':
+      if (sim && msg.turn === sim.turn) {
+        netWaitProgress = `${msg.readyCount}/${msg.neededCount} READY`;
+        if (phase === 'waiting') {
+          hintText = `WAITING FOR PLAYERS (${netWaitProgress})...`;
+          updateArenaBanner();
+        } else if (phase === 'plan') {
+          hintText = `PLAYER ORDERS LOCKED (${netWaitProgress})`;
         }
       }
       break;
-    }
+    case 'turn_bundle':
+      if (netplay.role === 'guest' && sim && msg.turn === sim.turn && Array.isArray(msg.packets)) {
+        launchNetTurnBundle(msg.packets);
+      }
+      break;
     case 'next_turn': {
-      if (!sim || typeof msg.turn !== 'number') break;
-      const ready = netReadyNext.get(msg.turn) || { 0: false, 1: false };
-      ready[msg.team] = true;
+      if (!sim || netplay.role !== 'host' || typeof msg.turn !== 'number') break;
+      const ready = netReadyNext.get(msg.turn) || new Set();
+      ready.add(msg.team);
       netReadyNext.set(msg.turn, ready);
-      if (msg.turn === sim.turn && ready[0] && ready[1]) {
-        netReadyNext.delete(msg.turn);
-        beginPlanning();
-      } else if (phase === 'review') {
-        hintText = 'P2 READY FOR NEXT TURN';
+      if (msg.turn === sim.turn) {
+        checkHostNextTurnReady(msg.turn);
       }
       break;
     }
+    case 'start_next_turn':
+      if (netplay.role === 'guest' && sim && msg.turn === sim.turn) {
+        netReadyNext.delete(msg.turn);
+        beginPlanning();
+      }
+      break;
     case 'rematch_request':
       if (netplay.isConnected() && netplay.role === 'host' && sim?.over) {
         startNewNetMatch(true);
       } else {
-        hintText = 'P2 WANTS A REMATCH';
+        hintText = 'A PLAYER WANTS A REMATCH';
       }
       break;
     case 'return_setup':
       openSetupMenu(true);
       break;
     case 'peer_disconnected':
-      hintText = 'OPPONENT DISCONNECTED';
-      if (phase === 'waiting' || phase === 'waiting_next') {
+      hintText = msg.team != null ? `P${msg.team + 1} DISCONNECTED` : 'OPPONENT DISCONNECTED';
+      if (phase === 'waiting') {
+        if (netplay.role === 'host' && netplay.isConnected() && sim) {
+          const teamIdx = sim.teams.findIndex((t, idx) => idx === msg.team);
+          if (teamIdx >= 0) sim.teams[teamIdx].eliminated = true;
+          checkHostTurnReady(sim.turn);
+        } else {
+          openSetupMenu(true);
+        }
+      } else if (phase === 'waiting_next') {
+        if (netplay.role === 'host' && netplay.isConnected() && sim) {
+          checkHostNextTurnReady(sim.turn);
+        } else {
+          openSetupMenu(true);
+        }
+      } else if (!netplay.isConnected() && phase !== 'setup') {
         openSetupMenu(true);
       } else {
         updateArenaBanner();
@@ -285,17 +373,20 @@ function updateArenaBanner() {
 
     moCtx.font = '800 30px Inter, system-ui, sans-serif';
     moCtx.fillStyle = '#e8f4ff';
+    const progSuffix = netWaitProgress ? ` (${netWaitProgress})` : '';
     const subline = isWaitOrders
-      ? `TURN ${sim.turn} · WAITING FOR P2 ORDERS...`
+      ? (sim.teams[viewerTeam]?.eliminated
+        ? `ELIMINATED · SPECTATING TURN ${sim.turn}`
+        : `TURN ${sim.turn} · WAITING FOR PLAYERS${progSuffix}`)
       : isWaitNext
-        ? 'WAITING FOR P2 TO PRESS NEXT...'
+        ? `WAITING FOR PLAYERS TO PRESS NEXT${progSuffix}`
         : `TURN ${sim.turn} · PREVIOUS ORDERS HIDDEN`;
     moCtx.fillText(subline, 384, 142);
 
     moCtx.font = '700 24px Inter, system-ui, sans-serif';
     moCtx.fillStyle = '#73f5b2';
     const footline = isWaitOrders || isWaitNext
-      ? `ROOM ${netplay.roomCode || 'WIFI'} · BOTH HEADSETS SYNC AUTOMATICALLY`
+      ? `ROOM ${netplay.roomCode || 'WIFI'} · ALL HEADSETS SYNC AUTOMATICALLY`
       : 'OPEN PALM MENU & TAP START TURN ▸';
     moCtx.fillText(footline, 384, 198);
     moTex.needsUpdate = true;
@@ -458,9 +549,23 @@ function startNewMatch(reseed = true, customClasses = null) {
 function startNewNetMatch(reseed = true) {
   if (!netplay.isConnected() || netplay.role !== 'host') return;
   if (reseed) matchCfg.seed = Math.floor(Math.random() * 1e6);
-  const team0Roster = [...setupMenu.roster];
-  const team1Roster = netplay.remoteRoster?.length ? [...netplay.remoteRoster] : ['scout', 'gunner', 'sniper', 'grenadier', 'scout'];
-  const oppColorIdx = matchCfg.opponents[0]?.colorIdx ?? 0;
+  const ns = netplay.getSnapshot();
+  const slots = (ns.connectedTeams && ns.connectedTeams.length >= 2) ? ns.connectedTeams : [0, 1];
+  const colorCycle = [1, 0, 2, 3];
+  const defaultRoster = ['scout', 'gunner', 'sniper', 'grenadier', 'scout'];
+  const slotToMatchTeam = {};
+  const netTeams = slots.map((slot, matchIdx) => {
+    slotToMatchTeam[slot] = matchIdx;
+    const roster = slot === 0
+      ? [...setupMenu.roster]
+      : [...(ns.guestRosters?.[slot] || defaultRoster)];
+    return {
+      slot,
+      colorIdx: colorCycle[matchIdx % colorCycle.length],
+      roster,
+    };
+  });
+
   const payload = {
     type: 'match_start',
     matchCfg: {
@@ -474,9 +579,8 @@ function startNewNetMatch(reseed = true) {
       carePackages: matchCfg.carePackages,
       seed: matchCfg.seed,
     },
-    team0Roster,
-    team1Roster,
-    oppColorIdx,
+    netTeams,
+    slotToMatchTeam,
   };
   netplay.send(payload);
   initNetMatchFromPayload(payload);
@@ -486,36 +590,29 @@ function initNetMatchFromPayload(payload) {
   confirmDialog.close();
   const wasSetup = phase === 'setup';
   Object.assign(matchCfg, payload.matchCfg || {});
-  const tc0 = TEAM_COLORS[1];
-  const tc1 = TEAM_COLORS[payload.oppColorIdx ?? 0] || TEAM_COLORS[0];
   const toRoster = (list, teamNum) => list.map((cls, i) => ({
     cls,
     name: ROBOT_NAMES[((teamNum * 7) + i) % ROBOT_NAMES.length],
   }));
 
-  const teams = [
-    {
-      name: `${tc0.name} (P1)`,
-      color: tc0.hex,
-      css: tc0.css,
+  netLocalTeam = payload.slotToMatchTeam?.[netplay.localTeam] ?? netplay.localTeam ?? 0;
+  const specs = payload.netTeams || [];
+  const teams = specs.map((spec, idx) => {
+    const tc = TEAM_COLORS[spec.colorIdx] || TEAM_COLORS[idx % TEAM_COLORS.length];
+    return {
+      name: `${tc.name} (P${idx + 1})`,
+      color: tc.hex,
+      css: tc.css,
       control: 'human',
       difficulty: 'normal',
-      robots: toRoster(payload.team0Roster || setupMenu.roster, 0),
-    },
-    {
-      name: `${tc1.name} (P2)`,
-      color: tc1.hex,
-      css: tc1.css,
-      control: 'human',
-      difficulty: 'normal',
-      robots: toRoster(payload.team1Roster || ['scout', 'gunner', 'sniper', 'grenadier', 'scout'], 2),
-    },
-  ];
+      robots: toRoster(spec.roster || ['scout', 'gunner', 'sniper', 'grenadier', 'scout'], idx * 2),
+    };
+  });
 
   setupMenu.setVisible(false);
   world.worldRoot.visible = true;
 
-  const map = generateMap(matchCfg.seed, 2, matchCfg.mode, matchCfg.theme, matchCfg.mapSize);
+  const map = generateMap(matchCfg.seed, teams.length, matchCfg.mode, matchCfg.theme, matchCfg.mapSize);
   sim = new Sim({
     map,
     mode: matchCfg.mode,
@@ -530,6 +627,7 @@ function initNetMatchFromPayload(payload) {
   aiControllers = [];
   preExecSnap = null;
   prePlanSnap = null;
+  netWaitProgress = '';
   localTurnDeploys = [];
   netPendingTurns.clear();
   netReadyNext.clear();
@@ -567,12 +665,28 @@ function beginPlanning() {
   confirmDialog.close();
   for (const r of sim.robots) r.orders = [];
   localTurnDeploys = [];
+  netWaitProgress = '';
   netReadyNext.delete(sim.turn);
   prePlanSnap = sim.snapshot();
 
   if (netplay.isConnected()) {
-    const myTeam = netplay.localTeam;
+    const myTeam = netLocalTeam;
     netPendingTurns.delete(sim.turn);
+    if (sim.teams[myTeam]?.eliminated) {
+      viewerTeam = myTeam;
+      phase = 'waiting';
+      selectedId = null;
+      planner.cancelAimPull();
+      planner.cancelPull();
+      planner.setVisible(false);
+      world.setPlanningVisuals(false);
+      world.setSelected(null);
+      world.visibleSet = null;
+      hintText = 'TEAM ELIMINATED · SPECTATING REMAINING PLAYERS';
+      planSyncDirty = true;
+      updateArenaBanner();
+      return;
+    }
     enterPlanningForTeam(myTeam);
     return;
   }
@@ -659,7 +773,7 @@ function drainEvents() {
 }
 
 function serializeLocalTurn() {
-  const myTeam = netplay.localTeam;
+  const myTeam = netLocalTeam;
   const team = sim.teams[myTeam];
   const mine = sim.robots.filter(r => r.team === myTeam && !r.autonomous);
   return {
@@ -672,17 +786,16 @@ function serializeLocalTurn() {
   };
 }
 
-function tryLaunchNetTurn() {
-  if (!sim || !netplay.isConnected()) return false;
-  const pkt = netPendingTurns.get(sim.turn);
-  if (!pkt || !pkt[0] || !pkt[1]) return false;
-
-  const hadDeploys = (pkt[0].deploys?.length || 0) + (pkt[1].deploys?.length || 0) > 0;
+function launchNetTurnBundle(packets) {
+  if (!sim || !Array.isArray(packets)) return false;
+  const sorted = [...packets].filter(Boolean).sort((a, b) => a.team - b.team);
+  const hadDeploys = sorted.some(p => (p.deploys?.length || 0) > 0);
   if (prePlanSnap) sim.restore(prePlanSnap);
 
-  for (const teamIdx of [0, 1]) {
-    const p = pkt[teamIdx];
+  for (const p of sorted) {
+    const teamIdx = p.team;
     const tm = sim.teams[teamIdx];
+    if (!tm) continue;
     for (const dep of (p.deploys || [])) {
       if (dep.kind === 'robohound') sim.deployRoboHound(teamIdx, dep.tx, dep.ty);
       else if (dep.kind === 'electrobot') sim.deployElectroBot(teamIdx, dep.tx, dep.ty);
@@ -696,10 +809,11 @@ function tryLaunchNetTurn() {
   }
 
   netPendingTurns.delete(sim.turn);
+  netWaitProgress = '';
   drainEvents();
   if (hadDeploys) world.buildArena(sim);
-  viewerTeam = netplay.localTeam;
-  world.visibleSet = sim.teamVision(viewerTeam);
+  viewerTeam = netLocalTeam;
+  world.visibleSet = sim.teams[viewerTeam]?.eliminated ? null : sim.teamVision(viewerTeam);
   startExecution(false);
   return true;
 }
@@ -709,21 +823,26 @@ function advanceHumanOrExecute() {
   if (netplay.isConnected()) {
     audio.ui('ok');
     const pkg = serializeLocalTurn();
-    const pkt = netPendingTurns.get(sim.turn) || [null, null];
-    pkt[pkg.team] = pkg;
-    netPendingTurns.set(sim.turn, pkt);
-    netplay.send(pkg);
-    if (!tryLaunchNetTurn()) {
-      planner.cancelPull();
-      planner.setVisible(false);
-      world.setPlanningVisuals(false);
-      world.setSelected(null);
-      world.drawPreview(null);
-      world.drawPlans([], sim, null, sim.turnTime, []);
-      world.clearTargeting();
-      phase = 'waiting';
-      hintText = 'WAITING FOR P2 ORDERS...';
-      planSyncDirty = true;
+    planner.cancelAimPull();
+    planner.cancelPull();
+    planner.setVisible(false);
+    world.setPlanningVisuals(false);
+    world.setSelected(null);
+    world.drawPreview(null);
+    world.drawPlans([], sim, null, sim.turnTime, []);
+    world.clearTargeting();
+    phase = 'waiting';
+    hintText = 'WAITING FOR OTHER PLAYERS...';
+    planSyncDirty = true;
+
+    if (netplay.role === 'host') {
+      const pkt = netPendingTurns.get(sim.turn) || {};
+      pkt[pkg.team] = pkg;
+      netPendingTurns.set(sim.turn, pkt);
+      updateArenaBanner();
+      checkHostTurnReady(sim.turn);
+    } else {
+      netplay.send(pkg);
       updateArenaBanner();
     }
     return;
@@ -1051,17 +1170,19 @@ function handleNextTurnAction() {
       }
       return;
     }
-    const myTeam = netplay.localTeam;
-    const ready = netReadyNext.get(sim.turn) || { 0: false, 1: false };
-    ready[myTeam] = true;
-    netReadyNext.set(sim.turn, ready);
-    netplay.send({ type: 'next_turn', turn: sim.turn, team: myTeam });
-    if (ready[0] && ready[1]) {
-      netReadyNext.delete(sim.turn);
-      beginPlanning();
-    } else {
+    const myTeam = netLocalTeam;
+    if (netplay.role === 'host') {
+      const ready = netReadyNext.get(sim.turn) || new Set();
+      ready.add(myTeam);
+      netReadyNext.set(sim.turn, ready);
       phase = 'waiting_next';
-      hintText = 'WAITING FOR P2 TO PRESS NEXT...';
+      hintText = 'WAITING FOR OTHER PLAYERS...';
+      updateArenaBanner();
+      checkHostNextTurnReady(sim.turn);
+    } else {
+      netplay.send({ type: 'next_turn', turn: sim.turn, team: myTeam });
+      phase = 'waiting_next';
+      hintText = 'WAITING FOR OTHER PLAYERS...';
       updateArenaBanner();
     }
     return;
@@ -1258,11 +1379,6 @@ function handleHudButton(id) {
       audio.ui();
       hintText = `MUSIC ${music.enabled ? 'ON' : 'OFF'}`;
       break;
-    case 'point_move':
-      pointToMoveEnabled = !pointToMoveEnabled;
-      audio.ui();
-      hintText = pointToMoveEnabled ? 'POINT TO MOVE: ON (FINGER-GUN)' : 'POINT TO MOVE: OFF (PULL HANDLES)';
-      break;
     case 'more_options':
       palmHud.setPage('more');
       audio.ui();
@@ -1314,44 +1430,10 @@ function previewTargetingAtWorldPoint(worldPoint) {
   const gy = ty + 0.5;
 
   if (tool === 'move') {
-    if (!pointToMoveEnabled) {
-      world.clearTargeting();
-      world.drawPreview(null);
-      world.setHoverTile(null);
-      lastHoverMoveKey = '';
-      return;
-    }
-    const r = selRobot();
-    if (!r) return;
-    const key = `${r.id}|${r.orders.length}|${tx}|${ty}`;
-    if (key === lastHoverMoveKey) return;
-    lastHoverMoveKey = key;
-
-    const canCrossWater = r.cls === 'scout';
-    const ok = sim.map.walkable(tx, ty, canCrossWater);
-    world.setHoverTile(tx, ty, ok ? 0x4fc3ff : 0xff4444);
-    if (!ok) { world.drawPreview(null); return; }
-
-    let fromSt = endState(r);
-    let budget = remainingTime(r);
-    if (budget <= 0.05 && r.orders.length && r.orders[r.orders.length - 1].type === 'move') {
-      const prevTl = projectTimeline(r, r.orders.slice(0, -1), sim.turnTime);
-      if (sim.turnTime - prevTl.total > 0.05) {
-        fromSt = prevTl.final;
-        budget = sim.turnTime - prevTl.total;
-      } else {
-        world.drawPreview(null);
-        return;
-      }
-    }
-    const path = sim.map.findPath(Math.floor(fromSt.x), Math.floor(fromSt.y), tx, ty, { canCrossWater });
-    if (path && path.length) {
-      const split = splitMovePathByTime(r, fromSt, path, Math.max(0, budget));
-      const { dur } = orderDuration(r, { type: 'move', path }, fromSt);
-      world.drawPreview(split, dur > budget ? 0xffb74d : 0x52ebff, true);
-    } else {
-      world.drawPreview(null);
-    }
+    world.clearTargeting();
+    world.drawPreview(null);
+    world.setHoverTile(null);
+    lastHoverMoveKey = '';
     return;
   }
 
@@ -1458,34 +1540,7 @@ function commitMapPointAction(worldPoint) {
   if (!r) return false;
   const st = endState(r);
 
-  if (tool === 'move') {
-    if (!pointToMoveEnabled) return false;
-    const canCrossWater = r.cls === 'scout';
-    if (!sim.map.walkable(tx, ty, canCrossWater)) {
-      audio.ui('bad');
-      hintText = 'BLOCKED TILE';
-      return true;
-    }
-    if (remainingTime(r) <= 0.05 && r.orders.length && r.orders[r.orders.length - 1].type === 'move') {
-      const prevOrders = r.orders.slice(0, -1);
-      const prevTl = projectTimeline(r, prevOrders, sim.turnTime);
-      if (sim.turnTime - prevTl.total > 0.05) {
-        const prevSt = prevTl.final;
-        const path = sim.map.findPath(Math.floor(prevSt.x), Math.floor(prevSt.y), tx, ty, { canCrossWater });
-        if (!path || !path.length) { audio.ui('bad'); return true; }
-        r.orders[r.orders.length - 1] = { type: 'move', path };
-        lastHoverMoveKey = '';
-        audio.ui();
-        refreshPlan();
-        return true;
-      }
-    }
-    const path = sim.map.findPath(Math.floor(st.x), Math.floor(st.y), tx, ty, { canCrossWater });
-    if (!path || !path.length) { audio.ui('bad'); return true; }
-    lastHoverMoveKey = '';
-    addOrder({ type: 'move', path });
-    return true;
-  }
+  if (tool === 'move') return false;
 
   if (tool === 'fire') {
     if (r.cls === 'grenadier') {
@@ -2070,9 +2125,9 @@ function updateHandsAndControllers(activeCam, dt) {
         continue;
       }
 
-      // Finger-gun gesture ONLY when PT MOVE is explicitly toggled on (Watch/Fire/Grenade/Loot-Box items use grab handles)
+      // All planning (Move, Watch, Fire, Grenade, Care Packages) uses direct 3D grab handles
       const isDraggingThisHand = !!(activeGrab && activeGrab.source === `hand${i}`);
-      const allowGunInPhase = !confirmDialog.isOpen && phase === 'plan' && pointToMoveEnabled && tool === 'move';
+      const allowGunInPhase = false;
       const gun = (!isDraggingThisHand && allowGunInPhase) ? detectFingerGunPose(hand, i) : null;
 
       if (gun) {
@@ -2644,7 +2699,6 @@ renderer.setAnimationLoop(() => {
     perfText,
     matchCfg,
     musicEnabled: music.enabled,
-    pointToMoveEnabled,
   });
 
   renderer.render(scene, camera);

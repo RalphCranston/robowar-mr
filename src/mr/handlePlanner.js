@@ -66,8 +66,6 @@ export class HandlePlanner {
     this.activeAimPull = null;
     this.lastAimPreviewSig = '';
     this.aimHandle = this._buildAimHandle();
-    this.lastAimPreviewSig = '';
-    this.aimHandle = this._buildAimHandle();
 
     // Floating non-Move quick-action cluster beside the selected robot's handle (billboarded in scene space)
     this.quickGroup = new THREE.Group();
@@ -134,6 +132,49 @@ export class HandlePlanner {
         texH: d.texH,
       });
       btn.group.position.set(d.x, d.y, 0.003);
+      this.quickGroup.add(btn.group);
+      this.quickButtons.push(btn);
+      this.quickBtnMap.set(d.id, btn);
+    }
+
+    // Collapsible Care-Package Deploy Row below Execute (y = -0.104), only visible when team holds drops
+    this.quickCarePlate = new THREE.Mesh(
+      new THREE.BoxGeometry(pw, 0.036, 0.006),
+      new THREE.MeshLambertMaterial({ color: 0x101829, transparent: true, opacity: 0.94 })
+    );
+    this.quickCarePlate.position.set(0, -0.104, -0.002);
+    this.quickCarePlate.visible = false;
+    this.quickGroup.add(this.quickCarePlate);
+
+    this.quickCareBorder = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(pw + 0.003, 0.039, 0.008)),
+      new THREE.LineBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.85 })
+    );
+    this.quickCareBorder.position.copy(this.quickCarePlate.position);
+    this.quickCareBorder.visible = false;
+    this.quickGroup.add(this.quickCareBorder);
+
+    this.quickCareIds = ['airstrike', 'robohound', 'electrobot'];
+    const careDefs = [
+      { id: 'airstrike', label: 'AIR', sub: '×1', accent: '#ff5252' },
+      { id: 'robohound', label: 'HOUND', sub: '×1', accent: '#3dd598' },
+      { id: 'electrobot', label: 'ELECTRO', sub: '×1', accent: '#33ddff' },
+    ];
+    for (const d of careDefs) {
+      const btn = createKeycap3D({
+        id: d.id,
+        w: 0.040,
+        h: 0.028,
+        depth: 0.009,
+        label: d.label,
+        sub: d.sub,
+        accent: d.accent,
+        texW: 144,
+        texH: 96,
+      });
+      btn.visible = false;
+      btn.group.visible = false;
+      btn.group.position.set(0, -0.104, 0.003);
       this.quickGroup.add(btn.group);
       this.quickButtons.push(btn);
       this.quickBtnMap.set(d.id, btn);
@@ -663,8 +704,12 @@ export class HandlePlanner {
       const stanceLabel = tl.final?.stance === 'crouch' ? 'STAND' : 'CROUCH';
       const hasNextHuman = sim.teams.some((t, idx) => idx > viewerTeam && t.control === 'human' && !t.eliminated);
       const queuedOrders = sim.robots.filter(u => u.team === viewerTeam && u.alive && u.orders.length > 0).length;
+      const viewerTm = sim.teams[viewerTeam];
+      const airCount = (viewerTm?.airStrikes || 0) + (viewerTm?.pendingAirStrikes?.length || 0);
+      const houndCount = viewerTm?.roboHounds || 0;
+      const electroCount = viewerTm?.electroBots || 0;
 
-      const btnSig = `${selBot.id}|${tool}|${canAct}|${hasOrders}|${stanceLabel}|${hasNextHuman}|${queuedOrders}`;
+      const btnSig = `${selBot.id}|${tool}|${canAct}|${hasOrders}|${stanceLabel}|${hasNextHuman}|${queuedOrders}|${airCount}|${houndCount}|${electroCount}`;
       if (btnSig !== this.lastQuickBtnSig) {
         this.lastQuickBtnSig = btnSig;
         this._updateQuickBtn('fire', { active: tool === 'fire', disabled: !canAct });
@@ -678,6 +723,32 @@ export class HandlePlanner {
           sub: hasNextHuman ? 'NEXT PLAYER' : (queuedOrders > 0 ? `${queuedOrders} READY` : 'RUN TURN'),
           disabled: false,
         });
+
+        const counts = { airstrike: airCount, robohound: houndCount, electrobot: electroCount };
+        const visIds = this.quickCareIds.filter(id => counts[id] > 0);
+        const showCare = visIds.length > 0;
+        this.quickCarePlate.visible = showCare;
+        this.quickCareBorder.visible = showCare;
+
+        const xsByLen = {
+          1: [0],
+          2: [-0.028, 0.028],
+          3: [-0.042, 0, 0.042],
+        };
+        const xs = xsByLen[visIds.length] || [];
+        let vi = 0;
+        for (const id of this.quickCareIds) {
+          const btn = this.quickBtnMap.get(id);
+          if (!btn) continue;
+          const cnt = counts[id];
+          const vis = cnt > 0;
+          btn.visible = vis;
+          btn.group.visible = vis;
+          if (vis) {
+            btn.group.position.set(xs[vi++], -0.104, 0.003);
+            this._updateQuickBtn(id, { sub: `×${cnt}`, active: tool === id, disabled: false });
+          }
+        }
       }
 
       const tlSig = `${selBot.id}|${Math.ceil(selBot.hp)}|${sim.turnTime}|${tl.total.toFixed(2)}|${(selBot.orders || []).map(o => o.type).join(',')}`;
@@ -932,7 +1003,7 @@ export class HandlePlanner {
     let best = null;
     let bestD = Infinity;
     for (const btn of this.quickButtons) {
-      if (btn.disabled) continue;
+      if (!btn.visible || btn.disabled) continue;
       _qTmpPos.copy(worldPoint);
       btn.group.worldToLocal(_qTmpPos);
       if (Math.abs(_qTmpPos.z) > 0.055) continue;
@@ -953,7 +1024,7 @@ export class HandlePlanner {
     if (!this.group.visible || !this.quickGroup.visible) return null;
     const targets = [];
     for (const btn of this.quickButtons) {
-      if (!btn.disabled) targets.push(btn.capMesh);
+      if (btn.visible && !btn.disabled) targets.push(btn.capMesh);
     }
     if (!targets.length) return null;
     const hits = raycaster.intersectObjects(targets, false);

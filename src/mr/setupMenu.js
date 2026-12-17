@@ -148,7 +148,9 @@ export class SetupMenu {
       localTeam: 0,
       statusText: 'OFFLINE (SOLO / PASS & PLAY)',
       connected: false,
-      remoteRoster: ['scout', 'gunner', 'sniper', 'grenadier', 'scout'],
+      playerCount: 1,
+      connectedTeams: [0],
+      guestRosters: {},
     };
 
     this.squadGroup = new THREE.Group();
@@ -289,7 +291,7 @@ export class SetupMenu {
     this._addBtn({ id: 'setup_tab_squad', w: 0.128, h: 0.036, label: 'SQUAD', accent: '#35d0ff', texW: 200, texH: 96 }, -0.204, -0.118, this.root);
     this._addBtn({ id: 'setup_tab_opponents', w: 0.128, h: 0.036, label: 'FOES (1)', accent: '#ff5252', texW: 210, texH: 96 }, -0.068, -0.118, this.root);
     this._addBtn({ id: 'setup_tab_settings', w: 0.128, h: 0.036, label: 'MATCH', accent: '#ffb74d', texW: 200, texH: 96 }, 0.068, -0.118, this.root);
-    this._addBtn({ id: 'setup_tab_multi', w: 0.128, h: 0.036, label: '2P WIFI', accent: '#28d17c', texW: 200, texH: 96 }, 0.204, -0.118, this.root);
+    this._addBtn({ id: 'setup_tab_multi', w: 0.128, h: 0.036, label: 'WIFI MP', accent: '#28d17c', texW: 200, texH: 96 }, 0.204, -0.118, this.root);
 
     // --- TAB 1: SQUAD BUILDER ---
     const padXs = [-0.216, -0.108, 0.0, 0.108, 0.216];
@@ -606,7 +608,7 @@ export class SetupMenu {
     if (stTab) { stTab.active = isSettings; stTab.hovered = this.hoverBtnId === stTab.id; paintKeycap(stTab); }
     if (mpTab) {
       mpTab.active = isMulti || ns.connected;
-      mpTab.label = ns.connected ? `2P · ${ns.roomCode}` : '2P WIFI';
+      mpTab.label = ns.connected ? `${ns.playerCount || 2}P · ${ns.roomCode}` : 'WIFI MP';
       mpTab.hovered = this.hoverBtnId === mpTab.id;
       paintKeycap(mpTab);
     }
@@ -740,7 +742,8 @@ export class SetupMenu {
       paintKeycap(b);
     }
 
-    const mpSig = `${isMulti}|${ns.role}|${ns.state}|${ns.roomCode}|${ns.statusText}|${this.joinCodeInput}|${ns.remoteRoster?.length || 0}`;
+    const rosterCountSig = Object.entries(ns.guestRosters || {}).map(([k, v]) => `${k}:${v.length}`).join(',');
+    const mpSig = `${isMulti}|${ns.role}|${ns.state}|${ns.roomCode}|${ns.localTeam}|${ns.playerCount}|${(ns.connectedTeams || []).join(',')}|${ns.statusText}|${this.joinCodeInput}|${rosterCountSig}`;
     if (mpSig !== this.lastMpSig && this.mpCtx) {
       this.lastMpSig = mpSig;
       const ctx = this.mpCtx;
@@ -760,13 +763,16 @@ export class SetupMenu {
       ctx.fillStyle = ns.connected ? '#73f5b2' : ns.state === 'error' ? '#ff8a80' : '#ffffff';
       ctx.fillText(ns.statusText || 'OFFLINE', 22, 34);
 
-      ctx.font = '700 20px Inter, system-ui, sans-serif';
+      ctx.font = '700 19px Inter, system-ui, sans-serif';
       ctx.fillStyle = '#92c7f9';
+      const joinedSet = new Set(ns.connectedTeams || [0]);
+      const p2Tag = joinedSet.has(1) ? `P2:${ns.guestRosters?.[1]?.length || 5}` : 'P2:OPEN';
+      const p3Tag = joinedSet.has(2) ? `P3:${ns.guestRosters?.[2]?.length || 5}` : 'P3:OPEN';
       const subText = ns.connected
         ? (ns.role === 'host'
-          ? `P2 SQUAD: ${ns.remoteRoster?.length || 5} BOTS · PICK SETTINGS & START`
-          : 'CONNECTED · BUILD YOUR SQUAD & WAIT FOR HOST TO START')
-        : 'BOTH HEADSETS ON WIFI: ONE TAPS HOST ROOM, OTHER ENTERS 4-DIGIT CODE';
+          ? `P1:${this.roster.length} · ${p2Tag} · ${p3Tag} · PICK SETTINGS & START`
+          : `P1:HOST · ${p2Tag} · ${p3Tag} · BUILD SQUAD & WAIT HOST`)
+        : '2 OR 3 HEADSETS ON WIFI: HOST SHARES 4-DIGIT CODE TO JOIN';
       ctx.fillText(subText, 22, 74);
 
       const padded = (this.joinCodeInput + '____').slice(0, 4).split('').join(' ');
@@ -784,11 +790,11 @@ export class SetupMenu {
       if (ns.connected && ns.role === 'guest') {
         depBtn.disabled = true;
         depBtn.label = 'WAIT HOST';
-        depBtn.sub = 'SQUAD SYNCED';
+        depBtn.sub = `P${(ns.localTeam || 1) + 1} READY`;
       } else if (ns.connected && ns.role === 'host') {
         depBtn.disabled = this.roster.length === 0;
-        depBtn.label = 'START 2P ▸';
-        depBtn.sub = `${this.roster.length}v${ns.remoteRoster?.length || 5} WIFI`;
+        depBtn.label = `START ${ns.playerCount || 2}P ▸`;
+        depBtn.sub = `${ns.playerCount || 2}P WIFI`;
       } else {
         depBtn.disabled = this.roster.length === 0;
         depBtn.label = 'DEPLOY ▸';
