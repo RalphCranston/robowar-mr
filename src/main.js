@@ -133,11 +133,7 @@ const matchCfg = {
 };
 
 function updateDesktopTableVisibility() {
-  if (renderer.xr && renderer.xr.isPresenting) {
-    desktopTable.visible = false;
-  } else {
-    desktopTable.visible = matchCfg.theme !== 'office';
-  }
+  desktopTable.visible = !renderer.xr.isPresenting;
 }
 updateDesktopTableVisibility();
 

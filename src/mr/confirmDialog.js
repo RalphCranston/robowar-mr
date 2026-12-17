@@ -175,7 +175,7 @@ export class ExecuteConfirmDialog {
       }
       const pressDepth = btn.pressAnim * 0.0075;
       const hoverLift = btn.hovered ? 0.0028 : 0;
-      btn.capMesh.position.z = btn.depth * 0.62 - pressDepth + hoverLift;
+      btn.capMesh.position.z = btn.depth * 0.65 - pressDepth + hoverLift;
     }
   }
 

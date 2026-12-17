@@ -36,10 +36,10 @@ export class HandlePlanner {
     this.waypointGhosts = new Map(); // robotId -> { cls, team, rig }
 
     // Shared low-poly handle geometries tuned for smooth 72Hz Quest stereo
-    this._ringGeo = new THREE.TorusGeometry(RING_RADIUS, 0.0042, 8, 16);
-    this._selRingGeo = new THREE.TorusGeometry(0.026, 0.0028, 6, 16);
-    this._orbGeo = new THREE.SphereGeometry(0.010, 8, 8);
-    this._stemGeo = new THREE.CylinderGeometry(0.0024, 0.0024, 1, 6);
+    this._ringGeo = new THREE.TorusGeometry(RING_RADIUS, 0.0042, 5, 12);
+    this._selRingGeo = new THREE.TorusGeometry(0.026, 0.0028, 4, 12);
+    this._orbGeo = new THREE.OctahedronGeometry(0.010, 0);
+    this._stemGeo = new THREE.CylinderGeometry(0.0024, 0.0024, 1, 5);
     this._hitGeo = new THREE.SphereGeometry(0.034, 8, 8);
     this._hitMat = new THREE.MeshBasicMaterial({ visible: false });
 
@@ -82,7 +82,7 @@ export class HandlePlanner {
     const ph = 0.172;
     const plate = new THREE.Mesh(
       new THREE.BoxGeometry(pw, ph, 0.006),
-      new THREE.MeshLambertMaterial({ color: 0x09111f, transparent: true, opacity: 0.92 })
+      new THREE.MeshLambertMaterial({ color: 0x09111f, transparent: false })
     );
     plate.position.set(0, 0, -0.002);
     this.quickGroup.add(plate);
@@ -140,7 +140,7 @@ export class HandlePlanner {
     // Collapsible Care-Package Deploy Row below Execute (y = -0.104), only visible when team holds drops
     this.quickCarePlate = new THREE.Mesh(
       new THREE.BoxGeometry(pw, 0.036, 0.006),
-      new THREE.MeshLambertMaterial({ color: 0x101829, transparent: true, opacity: 0.94 })
+      new THREE.MeshLambertMaterial({ color: 0x101829, transparent: false })
     );
     this.quickCarePlate.position.set(0, -0.104, -0.002);
     this.quickCarePlate.visible = false;
@@ -297,10 +297,11 @@ export class HandlePlanner {
       color: 0xffd84a,
       emissive: 0xc49000,
       emissiveIntensity: 0.85,
+      transparent: false,
     });
-    const orbMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0, transparent: true, opacity: 0.94 });
-    const stemMat = new THREE.MeshBasicMaterial({ color: 0xffd84a, transparent: true, opacity: 0.85 });
-    const baseMat = new THREE.MeshBasicMaterial({ color: 0xffd84a, transparent: true, opacity: 0.90, side: THREE.DoubleSide });
+    const orbMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0, transparent: false });
+    const stemMat = new THREE.MeshBasicMaterial({ color: 0xffd84a, transparent: false });
+    const baseMat = new THREE.MeshBasicMaterial({ color: 0xffd84a, transparent: false, side: THREE.DoubleSide });
 
     const ring = new THREE.Mesh(this._ringGeo, ringMat);
     ring.scale.setScalar(1.22);
@@ -369,6 +370,9 @@ export class HandlePlanner {
     this._tlCache.clear();
     this.lastQuickBtnSig = '';
     this.lastQuickTlSig = '';
+    for (const h of this.handles.values()) {
+      h.lastStateSig = '';
+    }
   }
 
   getProjectedTimeline(r, sim) {
@@ -528,15 +532,15 @@ export class HandlePlanner {
       color: 0x52ebff,
       emissive: 0x1aa4bd,
       emissiveIntensity: 0.85,
+      transparent: false,
     });
     const stemMat = new THREE.MeshBasicMaterial({
       color: 0x52ebff,
-      transparent: true,
-      opacity: 0.72,
+      transparent: false,
     });
 
     const ring = new THREE.Mesh(this._ringGeo, ringMat);
-    const orbMat = new THREE.MeshBasicMaterial({ color: 0xc8fbff, transparent: true, opacity: 0.90 });
+    const orbMat = new THREE.MeshBasicMaterial({ color: 0xc8fbff, transparent: false });
     const orb = new THREE.Mesh(this._orbGeo, orbMat);
     const hitSphere = new THREE.Mesh(this._hitGeo, this._hitMat);
     hitSphere.userData.robotId = r.id;
@@ -571,6 +575,7 @@ export class HandlePlanner {
       anchorLocal: new THREE.Vector3(),
       baseY: 0.02,
       fullClock: false,
+      lastStateSig: '',
     };
     this.handles.set(r.id, h);
     return h;
@@ -642,34 +647,55 @@ export class HandlePlanner {
         : (isSelected ? 0xc8fff0 : 0x93c5fd);
 
       // Selected robot gets an unmistakable glowing ground halo around its live position on the map
-      const liveBase = this.world.simToArenaLocal(r.x, r.y, 0.02);
       h.selRing.visible = isSelected;
       if (isSelected) {
+        const liveBase = this.world.simToArenaLocal(r.x, r.y, 0.02);
         h.selRing.position.set(liveBase.x, liveBase.y + 0.004, liveBase.z);
         h.selRing.scale.setScalar(1.0 + 0.12 * Math.sin(time * 5.0));
         h.selRingMat.color.setHex(fullClock ? 0xffca28 : 0x00ffaa);
       }
 
-      if (!isPulling) {
+      if (isPulling) {
+        h.stem.visible = false;
+        h.lastStateSig = 'pull';
+      } else if (isSelected) {
+        h.lastStateSig = 'sel';
         h.ringMat.color.setHex(colorHex);
         h.ringMat.emissive.setHex(emissiveHex);
         h.stemMat.color.setHex(colorHex);
-        h.stemMat.opacity = isSelected ? 0.95 : 0.50;
         h.orbMat.color.setHex(orbHex);
 
-        const bob = isSelected ? Math.sin(time * 3.6) * 0.004 : 0;
-        const topY = (isSelected ? HANDLE_HEIGHT + 0.055 : HANDLE_HEIGHT) + bob;
+        const bob = Math.sin(time * 3.6) * 0.004;
+        const topY = HANDLE_HEIGHT + 0.055 + bob;
         h.headGroup.position.set(baseLocal.x, topY, baseLocal.z);
-        h.ring.rotation.y = time * (isSelected ? 1.8 : 0.6);
-        h.ring.scale.setScalar(isSelected ? 1.38 : 0.84);
-        h.orb.scale.setScalar(isSelected ? 1.25 : 0.9);
+        h.ring.rotation.y = time * 1.8;
+        h.ring.scale.setScalar(1.38);
+        h.orb.scale.setScalar(1.25);
 
         const stemLen = Math.max(0.015, topY - baseLocal.y);
         h.stem.visible = true;
         h.stem.position.set(baseLocal.x, baseLocal.y + stemLen * 0.5, baseLocal.z);
-        h.stem.scale.set(isSelected ? 1.35 : 0.85, stemLen, isSelected ? 1.35 : 0.85);
+        h.stem.scale.set(1.35, stemLen, 1.35);
       } else {
-        h.stem.visible = false;
+        const stateSig = `${fullClock ? 1 : 0}|${baseLocal.x.toFixed(3)},${baseLocal.y.toFixed(3)},${baseLocal.z.toFixed(3)}`;
+        if (h.lastStateSig !== stateSig) {
+          h.lastStateSig = stateSig;
+          h.ringMat.color.setHex(colorHex);
+          h.ringMat.emissive.setHex(emissiveHex);
+          h.stemMat.color.setHex(fullClock ? 0xa65e00 : 0x255db0);
+          h.orbMat.color.setHex(orbHex);
+
+          const topY = HANDLE_HEIGHT;
+          h.headGroup.position.set(baseLocal.x, topY, baseLocal.z);
+          h.ring.rotation.y = 0;
+          h.ring.scale.setScalar(0.84);
+          h.orb.scale.setScalar(0.9);
+
+          const stemLen = Math.max(0.015, topY - baseLocal.y);
+          h.stem.visible = true;
+          h.stem.position.set(baseLocal.x, baseLocal.y + stemLen * 0.5, baseLocal.z);
+          h.stem.scale.set(0.85, stemLen, 0.85);
+        }
       }
 
       // Show translucent destination ghost ONLY for selected robot to minimize alpha GLB overdraw in planning
@@ -757,8 +783,8 @@ export class HandlePlanner {
         this._paintQuickTimeline(selBot, tl, sim.turnTime);
       }
 
-      this.group.updateMatrixWorld(true);
-      selHandle.headGroup.getWorldPosition(_qTmpPos);
+      this.arenaRoot.updateMatrixWorld();
+      this.arenaRoot.localToWorld(_qTmpPos.copy(selHandle.headGroup.position));
 
       const cam = activeCam?.cameras?.[0] || activeCam;
       if (cam) {
@@ -776,6 +802,7 @@ export class HandlePlanner {
       this.quickGroup.position.copy(_qTmpPos).addScaledVector(_qRight, 0.135);
       this.quickGroup.position.y += 0.015;
       this.quickGroup.lookAt(_qCamPos.x, _qCamPos.y - 0.02, _qCamPos.z);
+      this.quickGroup.updateMatrixWorld(true);
       this.quickGroup.visible = true;
     } else {
       this.quickGroup.visible = false;
@@ -993,13 +1020,12 @@ export class HandlePlanner {
       }
       const pressDepth = btn.pressAnim * 0.0065;
       const hoverLift = btn.hovered && !btn.disabled ? 0.0024 : 0;
-      btn.capMesh.position.z = btn.depth * 0.62 - pressDepth + hoverLift;
+      btn.capMesh.position.z = btn.depth * 0.65 - pressDepth + hoverLift;
     }
   }
 
   hitTestQuickActionPoint(worldPoint) {
     if (!this.group.visible || !this.quickGroup.visible || !worldPoint) return null;
-    this.quickGroup.updateMatrixWorld(true);
     let best = null;
     let bestD = Infinity;
     for (const btn of this.quickButtons) {
@@ -1037,7 +1063,7 @@ export class HandlePlanner {
     let bestId = null;
     let bestD = GRAB_RADIUS;
     for (const [id, h] of this.handles) {
-      h.headGroup.getWorldPosition(_tmpV1);
+      this.arenaRoot.localToWorld(_tmpV1.copy(h.headGroup.position));
       const d = worldPoint.distanceTo(_tmpV1);
       if (d < bestD) {
         bestD = d;

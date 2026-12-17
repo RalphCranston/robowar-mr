@@ -1475,106 +1475,92 @@ const _officePerimeterGlassMat = new THREE.MeshLambertMaterial({
   depthWrite: false,
 });
 
-let _officeSkyscraperTex = null;
-function getOfficeSkyscraperTexture() {
-  if (_officeSkyscraperTex) return _officeSkyscraperTex;
-  const cw = 512, ch = 1024;
-  const c = document.createElement('canvas');
-  c.width = cw; c.height = ch;
-  const g = c.getContext('2d');
+const _officeVertexMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+const _officeMergedGeoCache = new Map();
 
-  g.fillStyle = '#0f1724';
-  g.fillRect(0, 0, cw, ch);
+function buildMergedColoredGeometry(cacheKey, parts) {
+  let cached = _officeMergedGeoCache.get(cacheKey);
+  if (cached) return cached;
 
-  const numFloors = 18;
-  const floorH = ch / numFloors;
-  const spandrelH = 10;
-  const winH = floorH - spandrelH;
-  const numBays = 16;
-  const bayW = cw / numBays;
-
-  let seed = 42;
-  const rnd = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
-
-  for (let f = 0; f < numFloors; f++) {
-    const yFloor = f * floorH;
-    for (let b = 0; b < numBays; b++) {
-      const xBay = b * bayW;
-      const r = rnd();
-      if (r < 0.40) {
-        g.fillStyle = r < 0.20 ? '#fbbf24' : '#f59e0b';
-      } else if (r < 0.72) {
-        g.fillStyle = r < 0.55 ? '#bae6fd' : '#e0f2fe';
-      } else {
-        g.fillStyle = '#141d2b';
-      }
-      g.fillRect(xBay + 2, yFloor + 2, bayW - 4, winH - 4);
-
-      if (r < 0.72) {
-        g.fillStyle = 'rgba(15, 23, 42, 0.45)';
-        for (let bl = 4; bl < winH - 6; bl += 6) {
-          g.fillRect(xBay + 2, yFloor + bl, bayW - 4, 1.5);
-        }
-      }
+  const geometries = [];
+  for (const p of parts) {
+    let geo;
+    if (p.kind === 'cyl') {
+      geo = new THREE.CylinderGeometry(p.rTop ?? 0.5, p.rBot ?? 0.5, p.h ?? 1, p.seg ?? 12);
+    } else if (p.kind === 'dodec') {
+      geo = new THREE.DodecahedronGeometry(p.r ?? 0.2, 0);
+    } else {
+      geo = new THREE.BoxGeometry(p.w ?? 1, p.h ?? 1, p.d ?? 1);
     }
 
-    g.fillStyle = '#222c38';
-    for (let b = 0; b <= numBays; b++) {
-      g.fillRect(b * bayW - 1.5, yFloor, 3, winH);
-    }
+    const nonIndexed = geo.index ? geo.toNonIndexed() : geo;
+    if (geo !== nonIndexed) geo.dispose();
 
-    g.fillStyle = '#18202a';
-    g.fillRect(0, yFloor + winH, cw, spandrelH);
-    g.fillStyle = '#334155';
-    g.fillRect(0, yFloor + winH, cw, 1.5);
+    const m4 = new THREE.Matrix4();
+    if (p.rx || p.ry || p.rz) {
+      const euler = new THREE.Euler(p.rx || 0, p.ry || 0, p.rz || 0);
+      m4.makeRotationFromEuler(euler);
+    }
+    m4.setPosition(p.x || 0, p.y || 0, p.z || 0);
+    nonIndexed.applyMatrix4(m4);
+
+    const col = new THREE.Color(p.color ?? 0xffffff);
+    const vCount = nonIndexed.attributes.position.count;
+    const colors = new Float32Array(vCount * 3);
+    for (let i = 0; i < vCount; i++) {
+      colors[i * 3] = col.r;
+      colors[i * 3 + 1] = col.g;
+      colors[i * 3 + 2] = col.b;
+    }
+    nonIndexed.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geometries.push(nonIndexed);
   }
 
-  // Smooth vertical alpha gradient fade-out near bottom edge
-  const grad = g.createLinearGradient(0, ch * 0.58, 0, ch);
-  grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  grad.addColorStop(1, 'rgba(0, 0, 0, 1)');
-  g.globalCompositeOperation = 'destination-out';
-  g.fillStyle = grad;
-  g.fillRect(0, 0, cw, ch);
-  g.globalCompositeOperation = 'source-over';
+  let totalVerts = 0;
+  for (const g of geometries) totalVerts += g.attributes.position.count;
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  _officeSkyscraperTex = tex;
-  return _officeSkyscraperTex;
+  const posArr = new Float32Array(totalVerts * 3);
+  const normArr = new Float32Array(totalVerts * 3);
+  const colArr = new Float32Array(totalVerts * 3);
+
+  let offset = 0;
+  for (const g of geometries) {
+    posArr.set(g.attributes.position.array, offset * 3);
+    normArr.set(g.attributes.normal.array, offset * 3);
+    colArr.set(g.attributes.color.array, offset * 3);
+    offset += g.attributes.position.count;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+  merged.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+
+  _officeMergedGeoCache.set(cacheKey, merged);
+  return merged;
 }
 
 function buildOfficeVendingMesh(b) {
-  const group = new THREE.Group();
   const style = b.style || 0;
+  const isCyan = (style % 2 === 0);
+  const glowCol = isCyan ? 0x38bdf8 : 0xf59e0b;
+  const cacheKey = 'office_vending_' + (isCyan ? 0 : 1);
   const bodyH = 1.85, bodyW = 0.86, bodyD = 0.78;
-  const body = new THREE.Mesh(bevelBox(bodyW, bodyH, bodyD, 0.03), _officeMats.vendingBody);
-  body.position.y = bodyH / 2;
-  group.add(body);
 
-  const glowMat = (style % 2 === 0) ? _officeMats.vendingCyanGlow : _officeMats.vendingAmberGlow;
-  const display = new THREE.Mesh(bevelBox(bodyW - 0.12, 1.10, 0.04, 0.01), glowMat);
-  display.position.set(0, 1.05, bodyD / 2 + 0.015);
-  group.add(display);
+  const parts = [
+    { kind: 'box', w: bodyW, h: bodyH, d: bodyD, x: 0, y: bodyH / 2, z: 0, color: 0x1e242d },
+    { kind: 'box', w: bodyW - 0.12, h: 1.10, d: 0.04, x: 0, y: 1.05, z: bodyD / 2 + 0.015, color: glowCol },
+    { kind: 'box', w: bodyW - 0.12, h: 0.22, d: 0.03, x: 0, y: 1.68, z: bodyD / 2 + 0.012, color: glowCol },
+    { kind: 'box', w: bodyW - 0.22, h: 0.26, d: 0.05, x: 0, y: 0.22, z: bodyD / 2 + 0.02, color: 0x0f1318 },
+    { kind: 'box', w: 0.12, h: 0.32, d: 0.03, x: bodyW / 2 - 0.12, y: 1.05, z: bodyD / 2 + 0.025, color: 0x0f1318 },
+  ];
 
-  const topSign = new THREE.Mesh(bevelBox(bodyW - 0.12, 0.22, 0.03, 0.01), glowMat);
-  topSign.position.set(0, 1.68, bodyD / 2 + 0.012);
-  group.add(topSign);
-
-  const chute = new THREE.Mesh(bevelBox(bodyW - 0.22, 0.26, 0.05, 0.01), _officeMats.vendingTrim);
-  chute.position.set(0, 0.22, bodyD / 2 + 0.02);
-  group.add(chute);
-
-  const payPanel = new THREE.Mesh(bevelBox(0.12, 0.32, 0.03, 0.01), _officeMats.vendingTrim);
-  payPanel.position.set(bodyW / 2 - 0.12, 1.05, bodyD / 2 + 0.025);
-  group.add(payPanel);
-
-  group.position.set(b.x + b.w / 2, 0, b.y + b.h / 2);
-  if (b.rot === 1) group.rotation.y = Math.PI / 2;
-  group.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  return group;
+  const geo = buildMergedColoredGeometry(cacheKey, parts);
+  const mesh = new THREE.Mesh(geo, _officeVertexMat);
+  mesh.position.set(b.x + b.w / 2, 0, b.y + b.h / 2);
+  if (b.rot === 1) mesh.rotation.y = Math.PI / 2;
+  return mesh;
 }
 
 function buildOfficePlantMesh(bOrX, maybeY, maybeStyle) {
@@ -1583,213 +1569,147 @@ function buildOfficePlantMesh(bOrX, maybeY, maybeStyle) {
   const z = isObj ? bOrX.y + (bOrX.h ? bOrX.h / 2 : 0.5) : maybeY + 0.5;
   const style = isObj ? (bOrX.style || 0) : (maybeStyle || 0);
 
-  const group = new THREE.Group();
-  const potMat = (style % 2 === 0) ? _officeMats.planterPot : _officeMats.planterDarkPot;
-  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.20, 0.42, 12), potMat);
-  pot.position.y = 0.21;
-  group.add(pot);
+  const isLightPot = (style % 2 === 0);
+  const potColor = isLightPot ? 0xd8dde4 : 0x242a33;
+  const cacheKey = 'office_plant_' + (isLightPot ? 0 : 1);
 
-  const soil = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.03, 12), _officeMats.planterSoil);
-  soil.position.y = 0.40;
-  group.add(soil);
-
-  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.045, 0.45, 6), _officeMats.chairFrame);
-  stem.position.y = 0.58;
-  group.add(stem);
-
-  const leafMat1 = _officeMats.plantLeafDark;
-  const leafMat2 = _officeMats.plantLeafLight;
-  const leafOffsets = [
-    { x: 0, y: 0.96, z: 0, r: 0.28, m: leafMat2 },
-    { x: 0.14, y: 0.78, z: 0.08, r: 0.22, m: leafMat1 },
-    { x: -0.12, y: 0.74, z: -0.10, r: 0.24, m: leafMat2 },
-    { x: -0.10, y: 0.82, z: 0.12, r: 0.20, m: leafMat1 },
-    { x: 0.11, y: 0.68, z: -0.12, r: 0.19, m: leafMat2 },
+  const parts = [
+    { kind: 'cyl', rTop: 0.26, rBot: 0.20, h: 0.42, seg: 10, y: 0.21, color: potColor },
+    { kind: 'cyl', rTop: 0.24, rBot: 0.24, h: 0.03, seg: 10, y: 0.40, color: 0x231a14 },
+    { kind: 'cyl', rTop: 0.03, rBot: 0.045, h: 0.45, seg: 6, y: 0.58, color: 0x111317 },
+    { kind: 'dodec', r: 0.28, x: 0, y: 0.96, z: 0, color: 0x358d4a },
+    { kind: 'dodec', r: 0.22, x: 0.14, y: 0.78, z: 0.08, color: 0x236836 },
+    { kind: 'dodec', r: 0.24, x: -0.12, y: 0.74, z: -0.10, color: 0x358d4a },
+    { kind: 'dodec', r: 0.20, x: -0.10, y: 0.82, z: 0.12, color: 0x236836 },
+    { kind: 'dodec', r: 0.19, x: 0.11, y: 0.68, z: -0.12, color: 0x358d4a },
   ];
-  for (const lo of leafOffsets) {
-    const cluster = new THREE.Mesh(new THREE.DodecahedronGeometry(lo.r, 0), lo.m);
-    cluster.position.set(lo.x, lo.y, lo.z);
-    group.add(cluster);
-  }
 
-  group.position.set(x, 0, z);
-  group.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  return group;
+  const geo = buildMergedColoredGeometry(cacheKey, parts);
+  const mesh = new THREE.Mesh(geo, _officeVertexMat);
+  mesh.position.set(x, 0, z);
+  return mesh;
 }
 
 function buildLowCoverMesh(theme, kind, variant, rot, defaultCrateMat, groundType = -1) {
   if (theme === 'office') {
     if (kind === CRATE_KIND.CAR) {
       // Workstation / Executive Desk (~0.85 tall walnut/slate desk, flatscreen monitor with glowing cyan screen, keyboard, tucked swivel chair ~0.90 tall)
-      const g = new THREE.Group();
       const isWalnut = (variant % 2 === 0);
-      const deskTopMat = isWalnut ? _officeMats.walnut : _officeMats.deskTop;
-
-      const top = new THREE.Mesh(bevelBox(0.88, 0.05, 0.58, 0.01), deskTopMat);
-      top.position.y = 0.825;
-      g.add(top);
-
-      for (const sx of [-0.41, 0.41]) {
-        const leg = new THREE.Mesh(bevelBox(0.04, 0.80, 0.54, 0.01), _officeMats.deskMetal);
-        leg.position.set(sx, 0.40, 0);
-        g.add(leg);
-      }
-      const modesty = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.45, 0.02), _officeMats.deskMetal);
-      modesty.position.set(0, 0.56, -0.25);
-      g.add(modesty);
-
-      const monBase = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.015, 0.12), _officeMats.screenBezel);
-      monBase.position.set(0, 0.855, -0.14);
-      g.add(monBase);
-      const monStand = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.15, 0.02), _officeMats.screenBezel);
-      monStand.position.set(0, 0.925, -0.15);
-      g.add(monStand);
-      const monBezel = new THREE.Mesh(bevelBox(0.42, 0.25, 0.02, 0.005), _officeMats.screenBezel);
-      monBezel.position.set(0, 1.05, -0.14);
-      g.add(monBezel);
-      const monScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.38, 0.21), _officeMats.screenGlow);
-      monScreen.position.set(0, 1.05, -0.128);
-      g.add(monScreen);
-
-      const kb = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.015, 0.11), _officeMats.keyboard);
-      kb.position.set(0, 0.855, 0.08);
-      g.add(kb);
-
-      const chairBase = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.18, 0.14, 6), _officeMats.chairFrame);
-      chairBase.position.set(0, 0.07, 0.22);
-      g.add(chairBase);
-      const chairPiston = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.30, 6), _officeMats.chairFrame);
-      chairPiston.position.set(0, 0.24, 0.22);
-      g.add(chairPiston);
-      const seat = new THREE.Mesh(bevelBox(0.34, 0.06, 0.32, 0.02), _officeMats.chairFabric);
-      seat.position.set(0, 0.44, 0.22);
-      g.add(seat);
-      const chairBack = new THREE.Mesh(bevelBox(0.32, 0.42, 0.04, 0.01), _officeMats.chairFabric);
-      chairBack.position.set(0, 0.68, 0.37);
-      chairBack.rotation.x = -0.05;
-      g.add(chairBack);
-
-      if (rot === 1) g.rotation.y = Math.PI / 2;
-      g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-      return { g, m: top, mats: [deskTopMat, _officeMats.screenGlow] };
+      const topColor = isWalnut ? 0x4a2e1b : 0x3e4550;
+      const cacheKey = 'office_desk_' + (isWalnut ? 1 : 0);
+      const parts = [
+        { kind: 'box', w: 0.88, h: 0.05, d: 0.58, x: 0, y: 0.825, z: 0, color: topColor },
+        { kind: 'box', w: 0.04, h: 0.80, d: 0.54, x: -0.41, y: 0.40, z: 0, color: 0x1f242b },
+        { kind: 'box', w: 0.04, h: 0.80, d: 0.54, x: 0.41, y: 0.40, z: 0, color: 0x1f242b },
+        { kind: 'box', w: 0.78, h: 0.45, d: 0.02, x: 0, y: 0.56, z: -0.25, color: 0x1f242b },
+        { kind: 'box', w: 0.16, h: 0.015, d: 0.12, x: 0, y: 0.855, z: -0.14, color: 0x181c22 },
+        { kind: 'box', w: 0.03, h: 0.15, d: 0.02, x: 0, y: 0.925, z: -0.15, color: 0x181c22 },
+        { kind: 'box', w: 0.42, h: 0.25, d: 0.02, x: 0, y: 1.05, z: -0.14, color: 0x181c22 },
+        { kind: 'box', w: 0.38, h: 0.21, d: 0.01, x: 0, y: 1.05, z: -0.128, color: 0x38bdf8 },
+        { kind: 'box', w: 0.32, h: 0.015, d: 0.11, x: 0, y: 0.855, z: 0.08, color: 0x2a3038 },
+        { kind: 'cyl', rTop: 0.03, rBot: 0.18, h: 0.14, seg: 6, x: 0, y: 0.07, z: 0.22, color: 0x111317 },
+        { kind: 'cyl', rTop: 0.02, rBot: 0.02, h: 0.30, seg: 6, x: 0, y: 0.24, z: 0.22, color: 0x111317 },
+        { kind: 'box', w: 0.34, h: 0.06, d: 0.32, x: 0, y: 0.44, z: 0.22, color: 0x222831 },
+        { kind: 'box', w: 0.32, h: 0.42, d: 0.04, x: 0, y: 0.68, z: 0.37, rx: -0.05, color: 0x222831 },
+      ];
+      const geo = buildMergedColoredGeometry(cacheKey, parts);
+      const mesh = new THREE.Mesh(geo, _officeVertexMat);
+      if (rot === 1) mesh.rotation.y = Math.PI / 2;
+      return { g: mesh, m: mesh, mats: [] };
     }
 
     if (kind === CRATE_KIND.BARRIER) {
-      const g = new THREE.Group();
       if (groundType === GROUND.PLAZA) {
         // Walnut conference table segment on GROUND.PLAZA (~0.85 tall)
-        const tableTop = new THREE.Mesh(bevelBox(0.94, 0.06, 0.56, 0.01), _officeMats.walnut);
-        tableTop.position.y = 0.82;
-        g.add(tableTop);
-        const ped = new THREE.Mesh(bevelBox(0.18, 0.79, 0.32, 0.01), _officeMats.cubicleFrame);
-        ped.position.y = 0.395;
-        g.add(ped);
-        const moduleBox = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.015, 0.08), _officeMats.keyboard);
-        moduleBox.position.set(0, 0.855, 0);
-        g.add(moduleBox);
-        if (rot === 1) g.rotation.y = Math.PI / 2;
-        g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-        return { g, m: tableTop, mats: [_officeMats.walnut] };
+        const cacheKey = 'office_conf_table';
+        const parts = [
+          { kind: 'box', w: 0.94, h: 0.06, d: 0.56, x: 0, y: 0.82, z: 0, color: 0x4a2e1b },
+          { kind: 'box', w: 0.18, h: 0.79, d: 0.32, x: 0, y: 0.395, z: 0, color: 0x828f9d },
+          { kind: 'box', w: 0.24, h: 0.015, d: 0.08, x: 0, y: 0.855, z: 0, color: 0x2a3038 },
+        ];
+        const geo = buildMergedColoredGeometry(cacheKey, parts);
+        const mesh = new THREE.Mesh(geo, _officeVertexMat);
+        if (rot === 1) mesh.rotation.y = Math.PI / 2;
+        return { g: mesh, m: mesh, mats: [] };
       } else {
         // Fabric cubicle partition panel (~1.15 tall with aluminum frame)
-        const frame = new THREE.Mesh(bevelBox(0.94, 1.15, 0.08, 0.01), _officeMats.cubicleFrame);
-        frame.position.y = 0.575;
-        g.add(frame);
-        const fabricMat = (variant % 2 === 0) ? _officeMats.cubicleFabric : _officeMats.cubicleFabricSlate;
-        const panel = new THREE.Mesh(bevelBox(0.88, 1.05, 0.09, 0.01), fabricMat);
-        panel.position.y = 0.575;
-        g.add(panel);
-        for (const fx of [-0.36, 0.36]) {
-          const foot = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.035, 0.36), _officeMats.cubicleFoot);
-          foot.position.set(fx, 0.018, 0);
-          g.add(foot);
-        }
-        if (rot === 1) g.rotation.y = Math.PI / 2;
-        g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-        return { g, m: panel, mats: [fabricMat] };
+        const isSlate = (variant % 2 !== 0);
+        const fabricCol = isSlate ? 0x3e5265 : 0x2e6575;
+        const cacheKey = 'office_cubicle_' + (isSlate ? 1 : 0);
+        const parts = [
+          { kind: 'box', w: 0.94, h: 1.15, d: 0.08, x: 0, y: 0.575, z: 0, color: 0x828f9d },
+          { kind: 'box', w: 0.88, h: 1.05, d: 0.09, x: 0, y: 0.575, z: 0, color: fabricCol },
+          { kind: 'box', w: 0.05, h: 0.035, d: 0.36, x: -0.36, y: 0.018, z: 0, color: 0x2b323c },
+          { kind: 'box', w: 0.05, h: 0.035, d: 0.36, x: 0.36, y: 0.018, z: 0, color: 0x2b323c },
+        ];
+        const geo = buildMergedColoredGeometry(cacheKey, parts);
+        const mesh = new THREE.Mesh(geo, _officeVertexMat);
+        if (rot === 1) mesh.rotation.y = Math.PI / 2;
+        return { g: mesh, m: mesh, mats: [] };
       }
     }
 
     // CRATE_KIND.CRATE: Variant mix
     const crateType = variant % 4;
-    const g = new THREE.Group();
 
     if (crateType === 0) {
       // Filing cabinet (~1.30 tall with drawer pulls)
       const isCharcoal = (variant % 8 >= 4);
-      const cabMat = isCharcoal ? _officeMats.filingDark : _officeMats.filingBody;
-      const cab = new THREE.Mesh(bevelBox(0.54, 1.30, 0.62, 0.02), cabMat);
-      cab.position.y = 0.65;
-      g.add(cab);
-      for (const dy of [0.22, 0.52, 0.82, 1.12]) {
-        const pull = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.025, 0.02), _officeMats.filingHandle);
-        pull.position.set(0, dy, 0.315);
-        g.add(pull);
-      }
-      if (rot === 1) g.rotation.y = Math.PI / 2;
-      g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-      return { g, m: cab, mats: [cabMat] };
+      const cabCol = isCharcoal ? 0x2e353f : 0x9ca3af;
+      const cacheKey = 'office_filing_' + (isCharcoal ? 1 : 0);
+      const parts = [
+        { kind: 'box', w: 0.54, h: 1.30, d: 0.62, x: 0, y: 0.65, z: 0, color: cabCol },
+        { kind: 'box', w: 0.18, h: 0.025, d: 0.02, x: 0, y: 0.22, z: 0.315, color: 0xe5e7eb },
+        { kind: 'box', w: 0.18, h: 0.025, d: 0.02, x: 0, y: 0.52, z: 0.315, color: 0xe5e7eb },
+        { kind: 'box', w: 0.18, h: 0.025, d: 0.02, x: 0, y: 0.82, z: 0.315, color: 0xe5e7eb },
+        { kind: 'box', w: 0.18, h: 0.025, d: 0.02, x: 0, y: 1.12, z: 0.315, color: 0xe5e7eb },
+      ];
+      const geo = buildMergedColoredGeometry(cacheKey, parts);
+      const mesh = new THREE.Mesh(geo, _officeVertexMat);
+      if (rot === 1) mesh.rotation.y = Math.PI / 2;
+      return { g: mesh, m: mesh, mats: [] };
     } else if (crateType === 1) {
       // Office copier / printer (~1.15 tall)
-      const base = new THREE.Mesh(bevelBox(0.78, 0.52, 0.68, 0.02), _officeMats.copierDark);
-      base.position.y = 0.26;
-      g.add(base);
-      const head = new THREE.Mesh(bevelBox(0.74, 0.38, 0.64, 0.02), _officeMats.copierBody);
-      head.position.y = 0.71;
-      g.add(head);
-      const lid = new THREE.Mesh(bevelBox(0.68, 0.06, 0.58, 0.01), _officeMats.copierBody);
-      lid.position.set(0, 0.92, 0);
-      g.add(lid);
-      const screen = new THREE.Mesh(bevelBox(0.16, 0.12, 0.04, 0.005), _officeMats.copierScreen);
-      screen.position.set(0.24, 0.95, 0.28);
-      screen.rotation.x = -0.3;
-      g.add(screen);
-      const tray = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.03, 0.38), _officeMats.copierDark);
-      tray.position.set(-0.46, 0.64, 0);
-      g.add(tray);
-      if (rot === 1) g.rotation.y = Math.PI / 2;
-      g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-      return { g, m: head, mats: [_officeMats.copierBody, _officeMats.copierScreen] };
+      const cacheKey = 'office_copier';
+      const parts = [
+        { kind: 'box', w: 0.78, h: 0.52, d: 0.68, x: 0, y: 0.26, z: 0, color: 0x1e242c },
+        { kind: 'box', w: 0.74, h: 0.38, d: 0.64, x: 0, y: 0.71, z: 0, color: 0xe2e8f0 },
+        { kind: 'box', w: 0.68, h: 0.06, d: 0.58, x: 0, y: 0.92, z: 0, color: 0xe2e8f0 },
+        { kind: 'box', w: 0.16, h: 0.12, d: 0.04, x: 0.24, y: 0.95, z: 0.28, rx: -0.3, color: 0x34d399 },
+        { kind: 'box', w: 0.22, h: 0.03, d: 0.38, x: -0.46, y: 0.64, z: 0, color: 0x1e242c },
+      ];
+      const geo = buildMergedColoredGeometry(cacheKey, parts);
+      const mesh = new THREE.Mesh(geo, _officeVertexMat);
+      if (rot === 1) mesh.rotation.y = Math.PI / 2;
+      return { g: mesh, m: mesh, mats: [] };
     } else if (crateType === 2) {
       // Water cooler (~1.15 tall with translucent blue jug)
-      const base = new THREE.Mesh(bevelBox(0.38, 0.70, 0.38, 0.02), _officeMats.coolerBase);
-      base.position.y = 0.35;
-      g.add(base);
-      const alcove = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.22, 0.16), _officeMats.coolerAlcove);
-      alcove.position.set(0, 0.48, 0.12);
-      g.add(alcove);
-      const spigotRed = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.04, 0.04), _officeMats.tapRed);
-      spigotRed.position.set(-0.05, 0.53, 0.12);
-      g.add(spigotRed);
-      const spigotBlue = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.04, 0.04), _officeMats.tapBlue);
-      spigotBlue.position.set(0.05, 0.53, 0.12);
-      g.add(spigotBlue);
-      const jugNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.14, 0.08, 10), _officeMats.coolerJug);
-      jugNeck.position.y = 0.74;
-      g.add(jugNeck);
-      const jugBody = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.35, 10), _officeMats.coolerJug);
-      jugBody.position.y = 0.95;
-      g.add(jugBody);
-      if (rot === 1) g.rotation.y = Math.PI / 2;
-      g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-      return { g, m: base, mats: [_officeMats.coolerBase, _officeMats.coolerJug] };
+      const cacheKey = 'office_cooler';
+      const parts = [
+        { kind: 'box', w: 0.38, h: 0.70, d: 0.38, x: 0, y: 0.35, z: 0, color: 0xf1f5f9 },
+        { kind: 'box', w: 0.26, h: 0.22, d: 0.16, x: 0, y: 0.48, z: 0.12, color: 0x334155 },
+        { kind: 'box', w: 0.025, h: 0.04, d: 0.04, x: -0.05, y: 0.53, z: 0.12, color: 0xef4444 },
+        { kind: 'box', w: 0.025, h: 0.04, d: 0.04, x: 0.05, y: 0.53, z: 0.12, color: 0x3b82f6 },
+        { kind: 'cyl', rTop: 0.07, rBot: 0.14, h: 0.08, seg: 10, x: 0, y: 0.74, z: 0, color: 0x38bdf8 },
+        { kind: 'cyl', rTop: 0.16, rBot: 0.16, h: 0.35, seg: 10, x: 0, y: 0.95, z: 0, color: 0x38bdf8 },
+      ];
+      const geo = buildMergedColoredGeometry(cacheKey, parts);
+      const mesh = new THREE.Mesh(geo, _officeVertexMat);
+      if (rot === 1) mesh.rotation.y = Math.PI / 2;
+      return { g: mesh, m: mesh, mats: [] };
     } else {
       // Breakroom round cafe table (~0.85 tall)
-      const top = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.04, 16), _officeMats.cafeTop);
-      top.position.y = 0.83;
-      g.add(top);
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.80, 8), _officeMats.cafeChrome);
-      pole.position.y = 0.40;
-      g.add(pole);
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.02, 16), _officeMats.cafeChrome);
-      base.position.y = 0.01;
-      g.add(base);
-      const mug = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.07, 8), _officeMats.coolerBase);
-      mug.position.set(0.12, 0.885, 0.08);
-      g.add(mug);
-      if (rot === 1) g.rotation.y = Math.PI / 2;
-      g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-      return { g, m: top, mats: [_officeMats.cafeTop] };
+      const cacheKey = 'office_cafe_table';
+      const parts = [
+        { kind: 'cyl', rTop: 0.42, rBot: 0.42, h: 0.04, seg: 16, x: 0, y: 0.83, z: 0, color: 0xf8fafc },
+        { kind: 'cyl', rTop: 0.03, rBot: 0.03, h: 0.80, seg: 8, x: 0, y: 0.40, z: 0, color: 0x64748b },
+        { kind: 'cyl', rTop: 0.24, rBot: 0.24, h: 0.02, seg: 16, x: 0, y: 0.01, z: 0, color: 0x64748b },
+        { kind: 'cyl', rTop: 0.035, rBot: 0.035, h: 0.07, seg: 8, x: 0.12, y: 0.885, z: 0.08, color: 0xf1f5f9 },
+      ];
+      const geo = buildMergedColoredGeometry(cacheKey, parts);
+      const mesh = new THREE.Mesh(geo, _officeVertexMat);
+      if (rot === 1) mesh.rotation.y = Math.PI / 2;
+      return { g: mesh, m: mesh, mats: [] };
     }
   }
   if (theme === 'japan') {
@@ -1955,6 +1875,27 @@ function buildLowCoverMesh(theme, kind, variant, rot, defaultCrateMat, groundTyp
   return { g, m, mats: [mat] };
 }
 
+const _sharedCircleGeo = new THREE.CircleGeometry(1, 8);
+_sharedCircleGeo.userData.shared = true;
+const _waypointMatCache = new Map();
+
+function getWaypointMaterial(color, opacity) {
+  const key = `${color}_${opacity.toFixed(3)}`;
+  let mat = _waypointMatCache.get(key);
+  if (!mat) {
+    mat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    mat.userData.shared = true;
+    _waypointMatCache.set(key, mat);
+  }
+  return mat;
+}
+
 // ---------------------------------------------------------------------------
 // World Class
 // ---------------------------------------------------------------------------
@@ -2031,6 +1972,7 @@ export class World {
     this.streamRipples = [];
     this.occluders = [];
     this.officeWallBatches = null;
+    this.perimeterInstanced = null;
     const WRoot = this.worldRoot;
     this.footprintGroup = new THREE.Group(); WRoot.add(this.footprintGroup);
     this.mapGroup = new THREE.Group(); WRoot.add(this.mapGroup);
@@ -2193,6 +2135,7 @@ export class World {
     this.airplanes = [];
     this.pitTiles.clear();
     this.officeWallBatches = null;
+    this.perimeterInstanced = null;
     this.portalFields = [];
     this.flareEmitters = [];
     this.sakuraEmitters = [];
@@ -2522,6 +2465,9 @@ export class World {
       skipSet.add(this.officeWallBatches.baseboard);
       skipSet.add(this.officeWallBatches.topCap);
     }
+    if (this.perimeterInstanced) {
+      for (const m of this.perimeterInstanced.meshes) skipSet.add(m);
+    }
 
     const normalizeGeo = (mesh, invTargetMatrix, keepColor = false) => {
       let g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
@@ -2837,88 +2783,8 @@ export class World {
 
   // Contained miniature tabletop base slab for Mixed Reality (never spills past the board footprint)
   buildTabletopPlinth(W, H, theme) {
-    if (theme === 'office') {
-      // Direct flush beneath the [0..W, 0..H] floorplate (zero awkward overhang!)
-      // Downward-extending ~18-story skyscraper shaft (~42 sim units deep, y from 0 down to -42)
-      const skyMat = new THREE.MeshBasicMaterial({
-        map: getOfficeSkyscraperTexture(),
-        transparent: true,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-
-      const repX = Math.round(W / 6);
-      const repZ = Math.round(H / 6);
-      const shaftGeo = new THREE.BufferGeometry();
-      const pos = [
-        // North face (z = 0)
-        0, 0, 0,  W, 0, 0,  W, -42, 0,
-        0, 0, 0,  W, -42, 0,  0, -42, 0,
-        // South face (z = H)
-        W, 0, H,  0, 0, H,  0, -42, H,
-        W, 0, H,  0, -42, H,  W, -42, H,
-        // West face (x = 0)
-        0, 0, H,  0, 0, 0,  0, -42, 0,
-        0, 0, H,  0, -42, 0,  0, -42, H,
-        // East face (x = W)
-        W, 0, 0,  W, 0, H,  W, -42, H,
-        W, 0, 0,  W, -42, H,  W, -42, 0,
-      ];
-      const uvs = [
-        // North
-        0, 0,  repX, 0,  repX, 1,
-        0, 0,  repX, 1,  0, 1,
-        // South
-        0, 0,  repX, 0,  repX, 1,
-        0, 0,  repX, 1,  0, 1,
-        // West
-        0, 0,  repZ, 0,  repZ, 1,
-        0, 0,  repZ, 1,  0, 1,
-        // East
-        0, 0,  repZ, 0,  repZ, 1,
-        0, 0,  repZ, 1,  0, 1,
-      ];
-      shaftGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      shaftGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-      shaftGeo.computeVertexNormals();
-
-      const shaft = new THREE.Mesh(shaftGeo, skyMat);
-      this.mapGroup.add(shaft);
-
-      // Sleek dark metallic cornice bezel around y = 0
-      const bezelMat = new THREE.MeshStandardMaterial({ color: 0x18202a, roughness: 0.45, metalness: 0.8 });
-      for (const [bw, bd, bx, bz] of [
-        [W, 0.08, W / 2, 0],
-        [W, 0.08, W / 2, H],
-        [0.08, H, 0, H / 2],
-        [0.08, H, W, H / 2],
-      ]) {
-        const cornice = new THREE.Mesh(bevelBox(bw, 0.35, bd, 0.01), bezelMat);
-        cornice.position.set(bx, -0.175, bz);
-        this.mapGroup.add(cornice);
-      }
-
-      // Sleek diorama perimeter line accent
-      const trim = new THREE.LineSegments(
-        new THREE.EdgesGeometry(new THREE.BoxGeometry(W, 0.02, H)),
-        new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.8 })
-      );
-      trim.position.set(W / 2, 0.01, H / 2);
-      this.mapGroup.add(trim);
-
-      // Dark recessed subfloor at y = -1.55 so Storm mode pits show deep chasm
-      const subFloor = new THREE.Mesh(
-        new THREE.PlaneGeometry(W, H),
-        new THREE.MeshStandardMaterial({ color: 0x080b10, roughness: 0.95 })
-      );
-      subFloor.rotation.x = -Math.PI / 2;
-      subFloor.position.set(W / 2, -1.55, H / 2);
-      this.mapGroup.add(subFloor);
-      return;
-    }
-
-    const rimCol = theme === 'japan' ? 0x243326 : theme === 'oilrig' ? 0x162230 : 0x252830;
-    const frameMat = new THREE.MeshStandardMaterial({ color: rimCol, roughness: 0.72, metalness: 0.35 });
+    const rimCol = theme === 'office' ? 0x1e293b : theme === 'japan' ? 0x243326 : theme === 'oilrig' ? 0x162230 : 0x252830;
+    const frameMat = new THREE.MeshLambertMaterial({ color: rimCol });
     const slabH = 1.15;
 
     // 4 outer bezel walls framing [0..W, 0..H] without blocking Storm pits (y down to -1.45) or Ocean holes (y down to -2.15)
@@ -2928,9 +2794,9 @@ export class World {
       [0.45, H, -0.225, H / 2],
       [0.45, H, W + 0.225, H / 2],
     ]) {
-      const beam = new THREE.Mesh(bevelBox(bw, slabH, bd, 0.04), frameMat);
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(bw, slabH, bd), frameMat);
       beam.position.set(bx, -slabH * 0.5 + 0.02, bz);
-      beam.receiveShadow = true;
+      beam.receiveShadow = false;
       this.mapGroup.add(beam);
     }
 
@@ -2963,7 +2829,7 @@ export class World {
       // Dark sub-floor under pits so collapsed tiles show a deep recessed chasm
       const subFloor = new THREE.Mesh(
         new THREE.PlaneGeometry(W, H),
-        new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.95 })
+        new THREE.MeshLambertMaterial({ color: 0x0b0e14 })
       );
       subFloor.rotation.x = -Math.PI / 2;
       subFloor.position.set(W / 2, -1.55, H / 2);
@@ -3078,9 +2944,9 @@ export class World {
   // Builds deep open structural holes in the Deepwater Rig floor dropping down to the dark ocean waves below
   buildOceanHoles(map) {
     const W = map.w, H = map.h;
-    const shaftWallMat = new THREE.MeshStandardMaterial({ color: 0x090d13, roughness: 0.92, metalness: 0.25 });
-    const curbMat = new THREE.MeshStandardMaterial({ color: 0x1b222a, roughness: 0.65, metalness: 0.6 });
-    const hazardMat = new THREE.MeshStandardMaterial({ map: hazardTexture(), roughness: 0.65, metalness: 0.25 });
+    const shaftWallMat = new THREE.MeshLambertMaterial({ color: 0x090d13 });
+    const curbMat = new THREE.MeshLambertMaterial({ color: 0x1b222a });
+    const hazardMat = new THREE.MeshLambertMaterial({ map: hazardTexture() });
     const shadowRimMat = new THREE.MeshBasicMaterial({
       color: 0x02060b,
       transparent: true,
@@ -3324,12 +3190,10 @@ export class World {
 
     const wallCol = theme === 'japan' ? 0xe6e1d6 : theme === 'oilrig' ? 0x3b434d : 0x8a8479;
     const capCol = theme === 'japan' ? 0x242830 : theme === 'oilrig' ? 0xd99b26 : 0x453f39;
-    const wallMat = new THREE.MeshStandardMaterial({ color: wallCol, roughness: 0.78, metalness: theme === 'oilrig' ? 0.5 : 0.1 });
-    const capMat = new THREE.MeshStandardMaterial({ color: capCol, roughness: 0.5, metalness: 0.5 });
-    const darkMetal = new THREE.MeshStandardMaterial({
+    const wallMat = new THREE.MeshLambertMaterial({ color: wallCol });
+    const capMat = new THREE.MeshLambertMaterial({ color: capCol });
+    const darkMetal = new THREE.MeshLambertMaterial({
       color: theme === 'japan' ? 0xb8281e : (theme === 'office' ? 0x242d38 : 0x262b33),
-      roughness: theme === 'office' ? 0.4 : (theme === 'japan' ? 0.45 : 0.45),
-      metalness: theme === 'japan' ? 0.15 : (theme === 'office' ? 0.6 : 0.8),
     });
     const laserMat = new THREE.MeshBasicMaterial({ color: theme === 'japan' ? 0xffaa44 : 0xff2a2a });
 
@@ -3342,64 +3206,111 @@ export class World {
       if (b.side === 'S') for (let x = b.x0 + 1; x <= b.x1 - 1; x++) portalTileSet.add(`${x},${H - 1}`);
     }
 
+    const borderTiles = [];
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
         const isBorder = (x === 0 || y === 0 || x === W - 1 || y === H - 1);
         if (!isBorder || portalTileSet.has(`${x},${y}`)) continue;
         const isCorner = (x === 0 || x === W - 1) && (y === 0 || y === H - 1);
         if (isCorner) continue;
-
-        const rect = { x0: x, y0: y, x1: x, y1: y };
-        if (theme === 'office') {
-          // Render outer perimeter walls as sleek low-profile glass-and-aluminum skyscraper curtain-wall window framing
-          // blue-tinted translucent glass panes + brushed-aluminum mullions + sleek slate sill, height ~1.65-2.0
-          const wh = (y === H - 1) ? 1.45 : 1.85;
-          const pwg = new THREE.Group();
-          const glassH = wh - 0.28;
-
-          const sill = new THREE.Mesh(bevelBox(1.0, 0.20, 0.20, 0.01), _officeMats.baseboard);
-          sill.position.y = 0.10;
-          pwg.add(sill);
-
-          const cap = new THREE.Mesh(bevelBox(1.02, 0.08, 0.22, 0.01), _officeMats.topCap);
-          cap.position.y = wh - 0.04;
-          pwg.add(cap);
-
-          const glass = new THREE.Mesh(new THREE.BoxGeometry(0.96, glassH, 0.04), _officePerimeterGlassMat);
-          glass.position.y = 0.20 + glassH / 2;
-          pwg.add(glass);
-
-          for (const mx of [-0.47, 0.47]) {
-            const m = new THREE.Mesh(new THREE.BoxGeometry(0.06, wh, 0.12), _officeMats.cubicleFrame);
-            m.position.set(mx, wh / 2, 0);
-            pwg.add(m);
-          }
-          const midM = new THREE.Mesh(new THREE.BoxGeometry(0.04, glassH, 0.06), _officeMats.cubicleFrame);
-          midM.position.set(0, 0.20 + glassH / 2, 0);
-          pwg.add(midM);
-
-          if (x === 0 || x === W - 1) {
-            pwg.rotation.y = Math.PI / 2;
-          }
-          pwg.position.set(x + 0.5, 0, y + 0.5);
-          pwg.userData.tileRect = rect;
-          pwg.traverse(o => { if (o.isMesh && o !== glass) { o.castShadow = true; o.receiveShadow = true; } });
-          this.mapGroup.add(pwg);
-          continue;
-        }
-
-        const wh = (y === H - 1) ? 1.05 : PERIMETER_WALL_H;
-        const blk = new THREE.Mesh(bevelBox(1.0, wh, 1.0, 0.03), wallMat);
-        blk.position.set(x + 0.5, wh / 2, y + 0.5);
-        blk.castShadow = true; blk.receiveShadow = true;
-        blk.userData.tileRect = rect;
-        this.mapGroup.add(blk);
-
-        const cap = new THREE.Mesh(bevelBox(1.06, 0.1, 1.06, 0.02), capMat);
-        cap.position.set(x + 0.5, wh + 0.05, y + 0.5);
-        cap.userData.tileRect = rect;
-        this.mapGroup.add(cap);
+        borderTiles.push({ x, y });
       }
+    }
+
+    const count = borderTiles.length;
+    const tileToIdx = new Map();
+    const dummy = new THREE.Object3D();
+
+    if (theme === 'office' && count > 0) {
+      const sillMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1.0, 0.20, 0.20), _officeMats.baseboard, count);
+      const capMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1.02, 0.08, 0.22), _officeMats.topCap, count);
+      const mullionMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.06, 1.0, 0.12), _officeMats.cubicleFrame, count);
+      const glassMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.96, 1.0, 0.04), _officePerimeterGlassMat, count);
+
+      for (let i = 0; i < count; i++) {
+        const { x, y } = borderTiles[i];
+        tileToIdx.set(`${x},${y}`, i);
+        const wh = (y === H - 1) ? 1.45 : 1.85;
+        const glassH = wh - 0.28;
+        const rotY = (x === 0 || x === W - 1) ? Math.PI / 2 : 0;
+
+        // Sill
+        dummy.position.set(x + 0.5, 0.10, y + 0.5);
+        dummy.rotation.set(0, rotY, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        sillMesh.setMatrixAt(i, dummy.matrix);
+
+        // Cap
+        dummy.position.set(x + 0.5, wh - 0.04, y + 0.5);
+        dummy.rotation.set(0, rotY, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        capMesh.setMatrixAt(i, dummy.matrix);
+
+        // Mullion
+        dummy.position.set(x + 0.5, wh / 2, y + 0.5);
+        dummy.rotation.set(0, rotY, 0);
+        dummy.scale.set(1, wh, 1);
+        dummy.updateMatrix();
+        mullionMesh.setMatrixAt(i, dummy.matrix);
+
+        // Glass
+        dummy.position.set(x + 0.5, 0.20 + glassH / 2, y + 0.5);
+        dummy.rotation.set(0, rotY, 0);
+        dummy.scale.set(1, glassH, 1);
+        dummy.updateMatrix();
+        glassMesh.setMatrixAt(i, dummy.matrix);
+      }
+
+      sillMesh.instanceMatrix.needsUpdate = true;
+      capMesh.instanceMatrix.needsUpdate = true;
+      mullionMesh.instanceMatrix.needsUpdate = true;
+      glassMesh.instanceMatrix.needsUpdate = true;
+
+      const meshes = [sillMesh, capMesh, mullionMesh, glassMesh];
+      for (const m of meshes) {
+        m.castShadow = false;
+        m.receiveShadow = false;
+        m.userData.noMerge = true;
+        this.mapGroup.add(m);
+      }
+      this.perimeterInstanced = { meshes, tileToIdx };
+    } else if (count > 0) {
+      const wallBlock = new THREE.InstancedMesh(new THREE.BoxGeometry(1.0, 1.0, 1.0), wallMat, count);
+      const wallCap = new THREE.InstancedMesh(new THREE.BoxGeometry(1.06, 0.1, 1.06), capMat, count);
+
+      for (let i = 0; i < count; i++) {
+        const { x, y } = borderTiles[i];
+        tileToIdx.set(`${x},${y}`, i);
+        const wh = (y === H - 1) ? 1.05 : PERIMETER_WALL_H;
+
+        // Wall Block
+        dummy.position.set(x + 0.5, wh / 2, y + 0.5);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, wh, 1);
+        dummy.updateMatrix();
+        wallBlock.setMatrixAt(i, dummy.matrix);
+
+        // Wall Cap
+        dummy.position.set(x + 0.5, wh + 0.05, y + 0.5);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        wallCap.setMatrixAt(i, dummy.matrix);
+      }
+
+      wallBlock.instanceMatrix.needsUpdate = true;
+      wallCap.instanceMatrix.needsUpdate = true;
+
+      const meshes = [wallBlock, wallCap];
+      for (const m of meshes) {
+        m.castShadow = false;
+        m.receiveShadow = false;
+        m.userData.noMerge = true;
+        this.mapGroup.add(m);
+      }
+      this.perimeterInstanced = { meshes, tileToIdx };
     }
 
     // 4 Corner Towers
@@ -3407,13 +3318,13 @@ export class World {
       const tg = new THREE.Group();
       if (theme === 'office') {
         const th = 2.45;
-        const col = new THREE.Mesh(bevelBox(1.15, th, 1.15, 0.04), _officeMats.deskMetal);
+        const col = new THREE.Mesh(new THREE.BoxGeometry(1.15, th, 1.15), _officeMats.deskMetal);
         col.position.y = th / 2;
         tg.add(col);
-        const glassWrap = new THREE.Mesh(bevelBox(1.22, 1.5, 1.22, 0.02), _officePerimeterGlassMat);
+        const glassWrap = new THREE.Mesh(new THREE.BoxGeometry(1.22, 1.5, 1.22), _officePerimeterGlassMat);
         glassWrap.position.y = th / 2;
         tg.add(glassWrap);
-        const cap = new THREE.Mesh(bevelBox(1.26, 0.14, 1.26, 0.02), _officeMats.cubicleFrame);
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.14, 1.26), _officeMats.cubicleFrame);
         cap.position.y = th + 0.07;
         tg.add(cap);
         const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), new THREE.MeshBasicMaterial({ color: 0x93c5fd }));
@@ -3421,10 +3332,10 @@ export class World {
         tg.add(beacon);
       } else {
         const th = 2.45;
-        const base = new THREE.Mesh(bevelBox(1.4, th, 1.4, 0.05), wallMat);
+        const base = new THREE.Mesh(new THREE.BoxGeometry(1.4, th, 1.4), wallMat);
         base.position.y = th / 2;
         tg.add(base);
-        const cabin = new THREE.Mesh(bevelBox(1.6, 0.55, 1.6, 0.04), capMat);
+        const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.55, 1.6), capMat);
         cabin.position.y = th + 0.25;
         tg.add(cabin);
         const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 8), laserMat);
@@ -3433,7 +3344,6 @@ export class World {
       }
       tg.position.set(cx + 0.5, 0, cy + 0.5);
       tg.userData.tileRect = { x0: cx, y0: cy, x1: cx, y1: cy };
-      tg.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
       this.mapGroup.add(tg);
     }
 
@@ -3446,13 +3356,13 @@ export class World {
       const gateH = 2.75;
 
       for (const s of [-1, 1]) {
-        const pylon = new THREE.Mesh(bevelBox(1.15, gateH, 0.85, 0.04), darkMetal);
+        const pylon = new THREE.Mesh(new THREE.BoxGeometry(1.15, gateH, 0.85), darkMetal);
         pylon.position.set(0, gateH / 2, s * (span / 2 + 0.35));
         pg.add(pylon);
 
         const coil = new THREE.Mesh(
           new THREE.BoxGeometry(0.35, gateH - 0.4, 0.12),
-          new THREE.MeshStandardMaterial({ color: portalColor, emissive: portalColor, emissiveIntensity: 2.8 })
+          new THREE.MeshLambertMaterial({ color: portalColor, emissive: portalColor, emissiveIntensity: 2.8 })
         );
         coil.position.set(0, gateH / 2, s * (span / 2 - 0.05));
         pg.add(coil);
@@ -3460,19 +3370,19 @@ export class World {
 
       // Lintel (double curved Kasagi crossbeam for Japanese Torii gate!)
       const lintelW = theme === 'japan' ? span + 2.4 : span + 1.4;
-      const lintel = new THREE.Mesh(bevelBox(1.25, 0.48, lintelW, 0.04), darkMetal);
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.48, lintelW), darkMetal);
       lintel.position.set(0, gateH + 0.2, 0);
       pg.add(lintel);
 
       if (theme === 'japan') {
-        const lowerBeam = new THREE.Mesh(bevelBox(0.9, 0.22, span + 1.6, 0.03), darkMetal);
+        const lowerBeam = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.22, span + 1.6), darkMetal);
         lowerBeam.position.set(0, gateH - 0.35, 0);
         pg.add(lowerBeam);
       }
 
       const topSign = new THREE.Mesh(
         new THREE.BoxGeometry(1.28, 0.14, span * 0.85),
-        new THREE.MeshStandardMaterial({ color: portalColor, emissive: portalColor, emissiveIntensity: 3.0 })
+        new THREE.MeshLambertMaterial({ color: portalColor, emissive: portalColor, emissiveIntensity: 3.0 })
       );
       topSign.position.set(0, gateH + 0.22, 0);
       pg.add(topSign);
@@ -3521,7 +3431,6 @@ export class World {
         pg.userData.tileRect = { x0: b.x0 + 1, y0: H - 1, x1: b.x1 - 1, y1: H - 1 };
       }
 
-      pg.traverse(o => { if (o.isMesh && o !== curtain && o !== coreCurtain) { o.castShadow = true; o.receiveShadow = true; } });
       this.mapGroup.add(pg);
     }
   }
@@ -3550,8 +3459,8 @@ export class World {
           continue;
         }
 
-        const bunkerMat = new THREE.MeshStandardMaterial({ color: 0x7c828c, roughness: 0.7, metalness: 0.25 });
-        const trimMat = new THREE.MeshStandardMaterial({ map: hazardTexture(), roughness: 0.6 });
+        const bunkerMat = new THREE.MeshLambertMaterial({ color: 0x7c828c });
+        const trimMat = new THREE.MeshLambertMaterial({ map: hazardTexture() });
         for (let y = b.y; y < b.y + b.h; y++) {
           for (let x = b.x; x < b.x + b.w; x++) {
             if (map.get(x, y) !== TILE.WALL) continue;
@@ -3650,17 +3559,17 @@ export class World {
 
     if (theme === 'office' && officeDrywallTiles.length > 0) {
       const count = officeDrywallTiles.length;
-      const drywallGeo = bevelBox(0.98, 2.35, 0.98, 0.02);
-      const baseboardGeo = bevelBox(1.0, 0.14, 1.0, 0.01);
-      const topCapGeo = bevelBox(1.01, 0.08, 1.01, 0.01);
+      const drywallGeo = new THREE.BoxGeometry(0.98, 2.35, 0.98);
+      const baseboardGeo = new THREE.BoxGeometry(1.0, 0.14, 1.0);
+      const topCapGeo = new THREE.BoxGeometry(1.01, 0.08, 1.01);
 
       const drywall = new THREE.InstancedMesh(drywallGeo, _officeDrywallMat, count);
       const baseboard = new THREE.InstancedMesh(baseboardGeo, _officeBaseboardMat, count);
       const topCap = new THREE.InstancedMesh(topCapGeo, _officeTopCapMat, count);
 
-      drywall.castShadow = true; drywall.receiveShadow = true;
-      baseboard.castShadow = true; baseboard.receiveShadow = true;
-      topCap.castShadow = true; topCap.receiveShadow = true;
+      drywall.castShadow = false; drywall.receiveShadow = false;
+      baseboard.castShadow = false; baseboard.receiveShadow = false;
+      topCap.castShadow = false; topCap.receiveShadow = false;
 
       drywall.userData.noMerge = true;
       baseboard.userData.noMerge = true;
@@ -4797,25 +4706,25 @@ export class World {
             const lastIdx = o.path.length - 1;
             const p = o.path[lastIdx];
             const timedOut = split.waypointTimedOut[lastIdx];
+            const rBorder = selected ? 0.18 : 0.14;
             const dotBorder = new THREE.Mesh(
-              new THREE.CircleGeometry(selected ? 0.18 : 0.14, 12),
-              new THREE.MeshBasicMaterial({ color: 0x050810, transparent: true, opacity: op * 0.95, depthWrite: false, side: THREE.DoubleSide })
+              _sharedCircleGeo,
+              getWaypointMaterial(0x050810, op * 0.95)
             );
+            dotBorder.userData.shared = true;
+            dotBorder.scale.set(rBorder, rBorder, 1);
             dotBorder.rotation.x = -Math.PI / 2;
             dotBorder.position.set(p.x + 0.5, 0.095, p.y + 0.5);
             dotBorder.renderOrder = 5;
             this.overlay.add(dotBorder);
 
+            const rDot = selected ? 0.12 : 0.09;
             const dot = new THREE.Mesh(
-              new THREE.CircleGeometry(selected ? 0.12 : 0.09, 12),
-              new THREE.MeshBasicMaterial({
-                color: timedOut ? grayCore : activeCore,
-                transparent: true,
-                opacity: op * 0.98,
-                depthWrite: false,
-                side: THREE.DoubleSide,
-              })
+              _sharedCircleGeo,
+              getWaypointMaterial(timedOut ? grayCore : activeCore, op * 0.98)
             );
+            dot.userData.shared = true;
+            dot.scale.set(rDot, rDot, 1);
             dot.rotation.x = -Math.PI / 2;
             dot.position.set(p.x + 0.5, 0.099, p.y + 0.5);
             dot.renderOrder = 6;
@@ -5306,6 +5215,18 @@ export class World {
               this.officeWallBatches.drywall.instanceMatrix.needsUpdate = true;
               this.officeWallBatches.baseboard.instanceMatrix.needsUpdate = true;
               this.officeWallBatches.topCap.instanceMatrix.needsUpdate = true;
+            }
+          }
+
+          // Hide collapsed perimeter wall instances
+          if (this.perimeterInstanced) {
+            const idx = this.perimeterInstanced.tileToIdx.get(x + ',' + y);
+            if (idx !== undefined) {
+              const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+              for (const m of this.perimeterInstanced.meshes) {
+                m.setMatrixAt(idx, zeroMat);
+                m.instanceMatrix.needsUpdate = true;
+              }
             }
           }
 

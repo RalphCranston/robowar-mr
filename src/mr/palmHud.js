@@ -16,26 +16,18 @@ export function createKeycap3D({ id, w, h, depth = 0.011, label = '', sub = '', 
   const group = new THREE.Group();
   group.name = id;
 
-  const baseGeo = new THREE.BoxGeometry(w, h, depth * 0.6);
-  const baseMat = new THREE.MeshLambertMaterial({ color: 0x0a111d });
-  const baseMesh = new THREE.Mesh(baseGeo, baseMat);
-  baseMesh.position.z = depth * 0.3;
-  group.add(baseMesh);
-
   const canvas = document.createElement('canvas');
   canvas.width = texW;
   canvas.height = texH;
   const ctx = canvas.getContext('2d');
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = 1;
 
-  const bodyMat = new THREE.MeshLambertMaterial({ color: 0x16253c });
-  const faceMat = new THREE.MeshBasicMaterial({ map: tex });
-
-  const capGeo = new THREE.BoxGeometry(w * 0.94, h * 0.90, depth);
-  const capMesh = new THREE.Mesh(capGeo, [bodyMat, bodyMat, bodyMat, bodyMat, faceMat, bodyMat]);
-  capMesh.position.z = depth * 0.62;
+  const capGeo = new THREE.PlaneGeometry(w * 0.96, h * 0.92);
+  const capMat = new THREE.MeshBasicMaterial({ map: tex, transparent: false });
+  const capMesh = new THREE.Mesh(capGeo, capMat);
+  capMesh.position.z = depth * 0.65;
   capMesh.userData.hudBtnId = id;
   group.add(capMesh);
 
@@ -43,7 +35,6 @@ export function createKeycap3D({ id, w, h, depth = 0.011, label = '', sub = '', 
     id,
     group,
     capMesh,
-    bodyMat,
     canvas,
     ctx,
     tex,
@@ -73,9 +64,16 @@ export function paintKeycap(btn, force = false) {
   const { ctx, canvas, tex, label, sub, accent, active, disabled, hovered } = btn;
   const W = canvas.width;
   const H = canvas.height;
-  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#0a111d';
+  ctx.fillRect(0, 0, W, H);
 
-  drawRoundedRect(ctx, 3, 3, W - 6, H - 6, 14);
+  // Subtle bottom dark bevel/drop-shadow for tactile appearance
+  drawRoundedRect(ctx, 3, 5, W - 6, H - 7, 13);
+  ctx.fillStyle = '#050a12';
+  ctx.fill();
+
+  // Button face
+  drawRoundedRect(ctx, 3, 2, W - 6, H - 7, 13);
   if (disabled) {
     ctx.fillStyle = '#0d1421';
   } else if (active) {
@@ -91,12 +89,14 @@ export function paintKeycap(btn, force = false) {
   ctx.strokeStyle = disabled ? '#233249' : active ? '#ffffff' : hovered ? '#96dcff' : accent;
   ctx.stroke();
 
-  if (active && !disabled) {
-    btn.bodyMat.color.set(accent).multiplyScalar(0.55);
-  } else if (hovered && !disabled) {
-    btn.bodyMat.color.setHex(0x284369);
-  } else {
-    btn.bodyMat.color.setHex(0x142238);
+  if (btn.bodyMat) {
+    if (active && !disabled) {
+      btn.bodyMat.color.set(accent).multiplyScalar(0.55);
+    } else if (hovered && !disabled) {
+      btn.bodyMat.color.setHex(0x284369);
+    } else {
+      btn.bodyMat.color.setHex(0x142238);
+    }
   }
 
   ctx.textAlign = 'center';
@@ -432,7 +432,7 @@ export class PalmHud {
       }
       const pressDepth = btn.pressAnim * 0.0075;
       const hoverLift = btn.hovered && !btn.disabled ? 0.0028 : 0;
-      btn.capMesh.position.z = btn.depth * 0.62 - pressDepth + hoverLift;
+      btn.capMesh.position.z = btn.depth * 0.65 - pressDepth + hoverLift;
     }
     for (const pb of this.pillButtons) {
       if (pb.pressAnim > 0) {
@@ -440,7 +440,7 @@ export class PalmHud {
       }
       const pressDepth = pb.pressAnim * 0.0075;
       const hoverLift = pb.hovered && !pb.disabled ? 0.0028 : 0;
-      pb.capMesh.position.z = pb.depth * 0.62 - pressDepth + hoverLift;
+      pb.capMesh.position.z = pb.depth * 0.65 - pressDepth + hoverLift;
     }
   }
 
@@ -470,7 +470,6 @@ export class PalmHud {
   hitTestPoint(worldPoint) {
     if (!worldPoint) return null;
     if (this.pillGroup.visible) {
-      this.pillGroup.updateMatrixWorld(true);
       let bestPill = null;
       let bestPillD = Infinity;
       for (const pb of this.pillButtons) {
@@ -491,7 +490,6 @@ export class PalmHud {
       if (bestPill) return bestPill;
     }
     if (!this.root.visible) return null;
-    this.root.updateMatrixWorld(true);
 
     let best = null;
     let bestD = Infinity;
@@ -830,6 +828,7 @@ export class PalmHud {
       const camPos = activeCam.position;
       if (camPos) this.root.lookAt(camPos.x, camPos.y - 0.04, camPos.z);
       else this.root.lookAt(0, 1.41, 0.9);
+      this.root.updateMatrixWorld(true);
       return null;
     }
 
@@ -1018,6 +1017,7 @@ export class PalmHud {
           this.pillGroup.visible = true;
           this.pillGroup.position.copy(this.pillPos);
           this.pillGroup.quaternion.copy(this.pillQuat);
+          this.pillGroup.updateMatrixWorld(true);
         } else {
           this.pillGroup.visible = false;
           this.hasPillAnchor = false;
@@ -1069,6 +1069,7 @@ export class PalmHud {
       this.root.visible = true;
       this.root.position.copy(this.anchorPos);
       this.root.quaternion.copy(this.anchorQuat);
+      this.root.updateMatrixWorld(true);
     } else {
       this.root.visible = false;
       this.hasAnchor = false;
