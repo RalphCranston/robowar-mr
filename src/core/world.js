@@ -5217,13 +5217,7 @@ export class World {
     fanGeo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
     const fanMesh = new THREE.Mesh(
       fanGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0x2dff7a,
-        transparent: true,
-        opacity: 0.34 * opacityScale,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      })
+      _getBasicMat(0x2dff7a, 0.34 * opacityScale, THREE.DoubleSide, false)
     );
     fanMesh.renderOrder = renderOrder;
     parentGroup.add(fanMesh);
@@ -5234,14 +5228,7 @@ export class World {
     edgePts.push(v3(sx, sy, yLine));
     const border = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints(edgePts),
-      new THREE.LineDashedMaterial({
-        color: 0x5cff9a,
-        dashSize: 0.25,
-        gapSize: 0.12,
-        transparent: true,
-        opacity: 0.95 * opacityScale,
-        depthWrite: false,
-      })
+      _getDashedMat(0x5cff9a, 0.25, 0.12, 0.95 * opacityScale)
     );
     border.computeLineDistances();
     border.renderOrder = renderOrder;
@@ -5257,12 +5244,7 @@ export class World {
         v3(sx, sy, yLine + 0.005),
         v3(sx + Math.cos(ang) * hitDist, sy + Math.sin(ang) * hitDist, yLine + 0.005),
       ]),
-      new THREE.LineBasicMaterial({
-        color: 0xaaffcc,
-        transparent: true,
-        opacity: 0.70 * opacityScale,
-        depthWrite: false,
-      })
+      _getLineMat(0xaaffcc, 0.70 * opacityScale)
     );
     centerLine.renderOrder = renderOrder;
     parentGroup.add(centerLine);
@@ -5285,7 +5267,7 @@ export class World {
       const g = new THREE.CircleGeometry(R, 20, -0.75, 1.5);
       const cone = new THREE.Mesh(
         g,
-        new THREE.MeshBasicMaterial({ color: 0xffcc00, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide })
+        _getBasicMat(0xffcc00, 0.32, THREE.DoubleSide, false)
       );
       cone.rotation.z = -ang; cone.rotation.x = -Math.PI / 2; cone.scale.y = -1;
       cone.position.set(st.x, 0.095, st.y);
@@ -5300,7 +5282,7 @@ export class World {
       edgePts.push(v3(st.x, st.y, 0.11));
       const line = new THREE.Line(
         new THREE.BufferGeometry().setFromPoints(edgePts),
-        new THREE.LineDashedMaterial({ color: 0xffe455, dashSize: 0.25, gapSize: 0.12, transparent: true, opacity: 0.95, depthWrite: false })
+        _getDashedMat(0xffe455, 0.25, 0.12, 0.95)
       );
       line.computeLineDistances();
       line.renderOrder = 6;
@@ -5314,7 +5296,7 @@ export class World {
       const col = (!arc.blocked && inRange) ? 0xffb547 : 0xff4444;
       const line = new THREE.Line(
         new THREE.BufferGeometry().setFromPoints(pts),
-        new THREE.LineDashedMaterial({ color: col, dashSize: 0.18, gapSize: 0.1, transparent: true, opacity: 0.98, depthWrite: false })
+        _getDashedMat(col, 0.18, 0.1, 0.98)
       );
       line.computeLineDistances();
       line.renderOrder = 6;
@@ -5322,7 +5304,7 @@ export class World {
       const [hx, hy, hz] = arc.hitPoint;
       const blast = new THREE.Mesh(
         new THREE.RingGeometry(w.radius * 0.91, w.radius, 24),
-        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide })
+        _getBasicMat(col, 0.85, THREE.DoubleSide, false)
       );
       blast.rotation.x = -Math.PI / 2; blast.position.set(hx, Math.max(0.10, hz), hy);
       blast.renderOrder = 6;
@@ -5330,7 +5312,7 @@ export class World {
 
       const blastFill = new THREE.Mesh(
         new THREE.CircleGeometry(w.radius * 0.91, 24),
-        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide })
+        _getBasicMat(col, 0.22, THREE.DoubleSide, false)
       );
       blastFill.rotation.x = -Math.PI / 2; blastFill.position.set(hx, Math.max(0.095, hz), hy);
       blastFill.renderOrder = 6;
@@ -5360,7 +5342,7 @@ export class World {
     this.clearTargeting();
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(radius - 0.2, radius, 28),
-      new THREE.MeshBasicMaterial({ color: 0xff2222, transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide })
+      _getBasicMat(0xff2222, 0.92, THREE.DoubleSide, false)
     );
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(x, 0.10, y);
@@ -5369,7 +5351,7 @@ export class World {
 
     const fill = new THREE.Mesh(
       new THREE.CircleGeometry(radius, 28),
-      new THREE.MeshBasicMaterial({ color: 0xff2222, transparent: true, opacity: 0.24, depthWrite: false, side: THREE.DoubleSide })
+      _getBasicMat(0xff2222, 0.24, THREE.DoubleSide, false)
     );
     fill.rotation.x = -Math.PI / 2;
     fill.position.set(x, 0.095, y);
@@ -5382,7 +5364,7 @@ export class World {
           v3(x + dx * 0.3, y + dy * 0.3, 0.11),
           v3(x + dx * (radius + 0.6), y + dy * (radius + 0.6), 0.11)
         ]),
-        new THREE.LineBasicMaterial({ color: 0xff5555, transparent: true, opacity: 0.95, depthWrite: false })
+        _getLineMat(0xff5555, 0.95)
       );
       line.renderOrder = 6;
       this.targetGroup.add(line);
@@ -5395,7 +5377,7 @@ export class World {
     const x = tx + 0.5, y = ty + 0.5;
     const pad = new THREE.Mesh(
       new THREE.PlaneGeometry(0.95, 0.95),
-      new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide })
+      _getBasicMat(col, 0.42, THREE.DoubleSide, false)
     );
     pad.rotation.x = -Math.PI / 2;
     pad.position.set(x, 0.095, y);
@@ -5407,7 +5389,7 @@ export class World {
       const span = ELECTROBOT_RANGE * 2;
       const zone = new THREE.Mesh(
         new THREE.PlaneGeometry(span, span),
-        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide })
+        _getBasicMat(col, 0.18, THREE.DoubleSide, false)
       );
       zone.rotation.x = -Math.PI / 2;
       zone.position.set(x, 0.085, y);
@@ -5416,7 +5398,7 @@ export class World {
 
       const border = new THREE.LineSegments(
         new THREE.EdgesGeometry(new THREE.PlaneGeometry(span, span)),
-        new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.92, depthWrite: false })
+        _getLineMat(col, 0.92)
       );
       border.rotation.x = -Math.PI / 2;
       border.position.set(x, 0.10, y);
@@ -5425,7 +5407,7 @@ export class World {
     } else {
       const ring = new THREE.Mesh(
         new THREE.RingGeometry(0.45, 0.58, 32),
-        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide })
+        _getBasicMat(col, 0.92, THREE.DoubleSide, false)
       );
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(x, 0.10, y);
@@ -5583,12 +5565,20 @@ export class World {
     }
   }
 
-  drawPreview(pointsOrSplit, color = 0xffe600, ok = true) {
+  clearPreview() {
     if (this.preview) {
       this.worldRoot.remove(this.preview);
       this.preview.traverse(c => { if (c.geometry && !c.userData.shared) c.geometry.dispose(); });
       this.preview = null;
     }
+  }
+
+  setPreviewPath(pointsOrSplit, color = 0xffe600, ok = true) {
+    return this.drawPreview(pointsOrSplit, color, ok);
+  }
+
+  drawPreview(pointsOrSplit, color = 0xffe600, ok = true) {
+    this.clearPreview();
     if (!pointsOrSplit) return;
     if (Array.isArray(pointsOrSplit)) {
       if (pointsOrSplit.length < 2) return;
@@ -5609,7 +5599,7 @@ export class World {
     if (cutoffPoint && yellowPts.length >= 2 && grayPts.length >= 2) {
       const stopRing = new THREE.Mesh(
         new THREE.RingGeometry(0.18, 0.28, 24),
-        new THREE.MeshBasicMaterial({ color: 0xffe600, depthWrite: false, side: THREE.DoubleSide })
+        _getBasicMat(0xffe600, 1.0, THREE.DoubleSide, false)
       );
       stopRing.rotation.x = -Math.PI / 2;
       stopRing.position.set(cutoffPoint.x, 0.114, cutoffPoint.y);
@@ -5618,7 +5608,7 @@ export class World {
 
       const xMark = new THREE.Mesh(
         new THREE.RingGeometry(0.10, 0.18, 4),
-        new THREE.MeshBasicMaterial({ color: 0xff4444, depthWrite: false, side: THREE.DoubleSide })
+        _getBasicMat(0xff4444, 1.0, THREE.DoubleSide, false)
       );
       xMark.rotation.x = -Math.PI / 2;
       xMark.rotation.z = Math.PI / 4;

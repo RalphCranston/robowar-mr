@@ -1,8 +1,100 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CLASSES, WEAPONS, SIGHT_RANGE, TILE, AIRSTRIKE_RADIUS } from '../core/config.js';
 import { createRobotModel, poseRobot } from '../core/models.js';
 import { projectTimeline, orderDuration, splitMovePathByTime } from '../core/sim.js';
-import { createKeycap3D, paintKeycap } from './palmHud.js';
+
+function drawRoundedRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function paintButton(ctx, bx, by, bw, bh, btn, isHovered, isPressed) {
+  const r = 10;
+  // Subtle bottom drop-shadow
+  drawRoundedRect(ctx, bx, by + 3, bw, bh - 3, r);
+  ctx.fillStyle = '#050a12';
+  ctx.fill();
+
+  // Button face
+  const faceY = isPressed ? by + 2 : by;
+  const faceH = bh - 3;
+  drawRoundedRect(ctx, bx, faceY, bw, faceH, r);
+  if (btn.disabled) {
+    ctx.fillStyle = '#0d1421';
+  } else if (isPressed) {
+    ctx.fillStyle = '#ffffff';
+  } else if (btn.active) {
+    ctx.fillStyle = btn.accent;
+  } else if (isHovered) {
+    ctx.fillStyle = '#243a5a';
+  } else {
+    ctx.fillStyle = '#132036';
+  }
+  ctx.fill();
+
+  ctx.lineWidth = isPressed || btn.active || isHovered ? 3.5 : 2;
+  if (btn.disabled) {
+    ctx.strokeStyle = '#233249';
+  } else if (isPressed || btn.active) {
+    ctx.strokeStyle = '#ffffff';
+  } else if (isHovered) {
+    ctx.strokeStyle = '#96dcff';
+  } else {
+    ctx.strokeStyle = btn.accent;
+  }
+  ctx.stroke();
+
+  // Text
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const hasSub = Boolean(btn.sub);
+  const mainY = hasSub ? faceY + faceH * 0.38 : faceY + faceH * 0.50;
+  const subY = faceY + faceH * 0.72;
+
+  let fontSize = bw > 200 ? 25 : bw > 140 ? 22 : 18;
+  ctx.font = `900 ${fontSize}px Inter, system-ui, sans-serif`;
+  while (ctx.measureText(btn.label).width > bw - 14 && fontSize > 12) {
+    fontSize -= 2;
+    ctx.font = `900 ${fontSize}px Inter, system-ui, sans-serif`;
+  }
+  ctx.fillStyle = btn.disabled
+    ? '#556782'
+    : isPressed
+    ? '#050a12'
+    : '#ffffff';
+  ctx.fillText(btn.label, bx + bw * 0.5, mainY);
+
+  if (hasSub) {
+    let subSize = bw > 200 ? 16 : 14;
+    ctx.font = `700 ${subSize}px Inter, system-ui, sans-serif`;
+    while (ctx.measureText(btn.sub).width > bw - 14 && subSize > 10) {
+      subSize -= 1;
+      ctx.font = `700 ${subSize}px Inter, system-ui, sans-serif`;
+    }
+    ctx.fillStyle = btn.disabled
+      ? '#3b4b61'
+      : isPressed
+      ? '#050a12'
+      : (btn.active ? 'rgba(255, 255, 255, 0.92)' : isHovered ? '#cbe7ff' : btn.accent);
+    ctx.fillText(btn.sub, bx + bw * 0.5, subY);
+  }
+}
+
+const MAIN_BUTTON_DEFS = [
+  { id: 'fire', bx: 14, by: 118, bw: 172, bh: 84, label: 'FIRE', sub: 'TARGET', accent: '#ff7043' },
+  { id: 'stance', bx: 198, by: 118, bw: 172, bh: 84, label: 'CROUCH', sub: 'STANCE', accent: '#ffa726' },
+  { id: 'shield', bx: 14, by: 212, bw: 172, bh: 84, label: 'WAIT', sub: '+2.0s', accent: '#42a5f5' },
+  { id: 'watch', bx: 198, by: 212, bw: 172, bh: 84, label: 'WATCH', sub: 'GUARD', accent: '#ba68c8' },
+  { id: 'undo', bx: 14, by: 306, bw: 172, bh: 84, label: 'UNDO', sub: 'LAST', accent: '#ffb300' },
+  { id: 'clear', bx: 198, by: 306, bw: 172, bh: 84, label: 'CLEAR', sub: 'ALL', accent: '#ef5350' },
+  { id: 'execute', bx: 14, by: 400, bw: 356, bh: 82, label: 'EXECUTE ▸', sub: 'RUN TURN', accent: '#28d17c' },
+];
 
 const HANDLE_HEIGHT = 0.115; // 11.5cm above tabletop (cleanly clears miniature houses/trees)
 const AIM_HANDLE_HEIGHT = 0.130; // 13cm above tabletop for Watch/Fire/Grenade/Deploy handle
@@ -32,13 +124,17 @@ export class HandlePlanner {
     this.group = new THREE.Group();
     this.arenaRoot.add(this.group);
 
-    this.handles = new Map(); // robotId -> { id, root, ring, orb, stem, ringMat, stemMat, anchorLocal, grabTarget }
+    this.handles = new Map(); // robotId -> { id, root, headGroup, ring, hitSphere, stem, selRing, selRingMat, ringMat, stemMat, anchorLocal, baseY, fullClock, lastStateSig }
     this.waypointGhosts = new Map(); // robotId -> { cls, team, rig }
 
     // Shared low-poly handle geometries tuned for smooth 72Hz Quest stereo
     this._ringGeo = new THREE.TorusGeometry(RING_RADIUS, 0.0042, 5, 12);
     this._selRingGeo = new THREE.TorusGeometry(0.026, 0.0028, 4, 12);
-    this._orbGeo = new THREE.OctahedronGeometry(0.010, 0);
+    const tGeo = this._ringGeo.clone().toNonIndexed();
+    const oGeo = new THREE.OctahedronGeometry(0.009, 0);
+    this._headGeo = mergeGeometries([tGeo, oGeo]);
+    tGeo.dispose();
+    oGeo.dispose();
     this._stemGeo = new THREE.CylinderGeometry(0.0024, 0.0024, 1, 5);
     this._hitGeo = new THREE.SphereGeometry(0.034, 8, 8);
     this._hitMat = new THREE.MeshBasicMaterial({ visible: false });
@@ -59,7 +155,6 @@ export class HandlePlanner {
     this.activePull = null;
     this._dragGhost = null;
     this._tlCache = new Map();
-    this.lastQuickBtnSig = '';
 
     // Secondary 3D grab handle at end of Watch / Fire / Grenade or Loot-Box deploy target
     this.aimState = null;
@@ -71,151 +166,170 @@ export class HandlePlanner {
     this.quickGroup = new THREE.Group();
     this.quickGroup.visible = false;
     (this.arenaRoot.parent || this.arenaRoot).add(this.quickGroup);
-    this.quickButtons = [];
-    this.quickBtnMap = new Map();
+
     this.quickHoverId = null;
+    this.quickPressId = null;
+    this.quickPressTimer = 0;
+    this.lastQuickMainSig = '';
+    this.lastQuickCareSig = '';
+    this.quickMainRects = [];
+    this.quickCareRects = [];
+    this.quickCareIds = ['airstrike', 'robohound', 'electrobot'];
+
+    this._lastSelBot = null;
+    this._lastTl = null;
+    this._lastTurnTime = 0;
+    this._lastBtnState = null;
+    this._lastVisCareIds = null;
+    this._lastCareCounts = null;
+    this._lastCareTool = null;
+
     this._buildQuickActions();
   }
 
   _buildQuickActions() {
-    const pw = 0.132;
-    const ph = 0.172;
-    const plate = new THREE.Mesh(
-      new THREE.BoxGeometry(pw, ph, 0.006),
-      new THREE.MeshLambertMaterial({ color: 0x09111f, transparent: false })
+    // 1. Unified Main Panel: 384x496 canvas on PlaneGeometry(0.136, 0.176)
+    this.quickMainCanvas = document.createElement('canvas');
+    this.quickMainCanvas.width = 384;
+    this.quickMainCanvas.height = 496;
+    this.quickMainCtx = this.quickMainCanvas.getContext('2d');
+    this.quickMainTex = new THREE.CanvasTexture(this.quickMainCanvas);
+    this.quickMainTex.colorSpace = THREE.SRGBColorSpace;
+    this.quickMainTex.anisotropy = 1;
+    this.quickMainMat = new THREE.MeshBasicMaterial({
+      map: this.quickMainTex,
+      transparent: false,
+      side: THREE.DoubleSide,
+    });
+    this.quickMainMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.136, 0.176),
+      this.quickMainMat
     );
-    plate.position.set(0, 0, -0.002);
-    this.quickGroup.add(plate);
+    this.quickMainMesh.position.set(0, 0, 0);
+    this.quickMainMesh.userData.isQuickMenu = true;
+    this.quickGroup.add(this.quickMainMesh);
 
-    const border = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(pw + 0.003, ph + 0.003, 0.008)),
-      new THREE.LineBasicMaterial({ color: 0x00e5a8, transparent: true, opacity: 0.78 })
-    );
-    border.position.copy(plate.position);
-    this.quickGroup.add(border);
-
-    // Compact Turn Timeline Bar at top of floating robot mini menu
-    this.quickTlCanvas = document.createElement('canvas');
-    this.quickTlCanvas.width = 384;
-    this.quickTlCanvas.height = 100;
-    this.quickTlCtx = this.quickTlCanvas.getContext('2d');
-    this.quickTlTex = new THREE.CanvasTexture(this.quickTlCanvas);
-    this.quickTlTex.colorSpace = THREE.SRGBColorSpace;
-    this.quickTlTex.anisotropy = 4;
-    this.lastQuickTlSig = '';
-    const tlMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.120, 0.032),
-      new THREE.MeshBasicMaterial({ map: this.quickTlTex })
-    );
-    tlMesh.position.set(0, 0.066, 0.003);
-    this.quickGroup.add(tlMesh);
-
-    const defs = [
-      { id: 'fire', label: 'FIRE', sub: 'TARGET', accent: '#ff7043', x: -0.031, y: 0.030, w: 0.056, h: 0.028, texW: 192, texH: 96 },
-      { id: 'stance', label: 'CROUCH', sub: 'STANCE', accent: '#ffa726', x: 0.031, y: 0.030, w: 0.056, h: 0.028, texW: 192, texH: 96 },
-      { id: 'shield', label: 'WAIT', sub: '+2.0s', accent: '#42a5f5', x: -0.031, y: -0.001, w: 0.056, h: 0.028, texW: 192, texH: 96 },
-      { id: 'watch', label: 'WATCH', sub: 'GUARD', accent: '#ba68c8', x: 0.031, y: -0.001, w: 0.056, h: 0.028, texW: 192, texH: 96 },
-      { id: 'undo', label: 'UNDO', sub: 'LAST', accent: '#ffb300', x: -0.031, y: -0.032, w: 0.056, h: 0.028, texW: 192, texH: 96 },
-      { id: 'clear', label: 'CLEAR', sub: 'ALL', accent: '#ef5350', x: 0.031, y: -0.032, w: 0.056, h: 0.028, texW: 192, texH: 96 },
-      { id: 'execute', label: 'EXECUTE ▸', sub: 'RUN TURN', accent: '#28d17c', x: 0, y: -0.066, w: 0.118, h: 0.030, texW: 256, texH: 96 },
-    ];
-    for (const d of defs) {
-      const btn = createKeycap3D({
+    // Precompute main button hit rectangles in quickGroup local space
+    const MW = 0.136, MH = 0.176;
+    const CW = 384, CH = 496;
+    this.quickMainRects = MAIN_BUTTON_DEFS.map(d => {
+      const cx = d.bx + d.bw * 0.5;
+      const cy = d.by + d.bh * 0.5;
+      return {
         id: d.id,
-        w: d.w,
-        h: d.h,
-        depth: 0.009,
+        bx: d.bx,
+        by: d.by,
+        bw: d.bw,
+        bh: d.bh,
+        x: (cx / CW - 0.5) * MW,
+        y: (0.5 - cy / CH) * MH,
+        hw: (d.bw / CW * MW) * 0.5,
+        hh: (d.bh / CH * MH) * 0.5,
         label: d.label,
         sub: d.sub,
         accent: d.accent,
-        texW: d.texW,
-        texH: d.texH,
-      });
-      btn.group.position.set(d.x, d.y, 0.003);
-      this.quickGroup.add(btn.group);
-      this.quickButtons.push(btn);
-      this.quickBtnMap.set(d.id, btn);
-    }
+        active: false,
+        disabled: false,
+      };
+    });
 
-    // Collapsible Care-Package Deploy Row below Execute (y = -0.104), only visible when team holds drops
-    this.quickCarePlate = new THREE.Mesh(
-      new THREE.BoxGeometry(pw, 0.036, 0.006),
-      new THREE.MeshLambertMaterial({ color: 0x101829, transparent: false })
+    // 2. Conditional Care Package Row: 384x108 canvas on PlaneGeometry(0.136, 0.038) at y = -0.109
+    this.quickCareCanvas = document.createElement('canvas');
+    this.quickCareCanvas.width = 384;
+    this.quickCareCanvas.height = 108;
+    this.quickCareCtx = this.quickCareCanvas.getContext('2d');
+    this.quickCareTex = new THREE.CanvasTexture(this.quickCareCanvas);
+    this.quickCareTex.colorSpace = THREE.SRGBColorSpace;
+    this.quickCareTex.anisotropy = 1;
+    this.quickCareMat = new THREE.MeshBasicMaterial({
+      map: this.quickCareTex,
+      transparent: false,
+      side: THREE.DoubleSide,
+    });
+    this.quickCareMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.136, 0.038),
+      this.quickCareMat
     );
-    this.quickCarePlate.position.set(0, -0.104, -0.002);
-    this.quickCarePlate.visible = false;
-    this.quickGroup.add(this.quickCarePlate);
-
-    this.quickCareBorder = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(pw + 0.003, 0.039, 0.008)),
-      new THREE.LineBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.85 })
-    );
-    this.quickCareBorder.position.copy(this.quickCarePlate.position);
-    this.quickCareBorder.visible = false;
-    this.quickGroup.add(this.quickCareBorder);
-
-    this.quickCareIds = ['airstrike', 'robohound', 'electrobot'];
-    const careDefs = [
-      { id: 'airstrike', label: 'AIR', sub: '×1', accent: '#ff5252' },
-      { id: 'robohound', label: 'HOUND', sub: '×1', accent: '#3dd598' },
-      { id: 'electrobot', label: 'ELECTRO', sub: '×1', accent: '#33ddff' },
-    ];
-    for (const d of careDefs) {
-      const btn = createKeycap3D({
-        id: d.id,
-        w: 0.040,
-        h: 0.028,
-        depth: 0.009,
-        label: d.label,
-        sub: d.sub,
-        accent: d.accent,
-        texW: 144,
-        texH: 96,
-      });
-      btn.visible = false;
-      btn.group.visible = false;
-      btn.group.position.set(0, -0.104, 0.003);
-      this.quickGroup.add(btn.group);
-      this.quickButtons.push(btn);
-      this.quickBtnMap.set(d.id, btn);
-    }
+    this.quickCareMesh.position.set(0, -0.109, 0);
+    this.quickCareMesh.visible = false;
+    this.quickCareMesh.userData.isQuickCare = true;
+    this.quickGroup.add(this.quickCareMesh);
   }
 
-  _paintQuickTimeline(bot, tl, turnTime) {
-    const ctx = this.quickTlCtx;
-    const W = this.quickTlCanvas.width;
-    const H = this.quickTlCanvas.height;
+  _paintQuickMain(bot, tl, turnTime, btnState) {
+    const ctx = this.quickMainCtx;
+    const W = this.quickMainCanvas.width;
+    const H = this.quickMainCanvas.height;
+
+    // Background and border
+    ctx.fillStyle = '#09111f';
+    ctx.fillRect(0, 0, W, H);
+
+    drawRoundedRect(ctx, 1.5, 1.5, W - 3, H - 3, 16);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#00e5a8';
+    ctx.stroke();
+
+    // Top Turn Timeline bar
     const rem = Math.max(0, turnTime - (tl?.total || 0));
     const isFull = rem <= 0.12;
 
+    const barBoxX = 12;
+    const barBoxY = 12;
+    const barBoxW = W - 24;
+    const barBoxH = 94;
+    drawRoundedRect(ctx, barBoxX, barBoxY, barBoxW, barBoxH, 10);
     ctx.fillStyle = '#0c182b';
-    ctx.fillRect(0, 0, W, H);
+    ctx.fill();
+    ctx.lineWidth = 2;
     ctx.strokeStyle = isFull ? '#f59e0b' : '#2e507d';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(1.5, 1.5, W - 3, H - 3);
+    ctx.stroke();
 
-    // Top line: unit name + remaining turn seconds
+    // Unit Name
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.font = '800 22px Inter, system-ui, sans-serif';
+    ctx.font = '800 20px Inter, system-ui, sans-serif';
     ctx.fillStyle = '#e6f3ff';
-    ctx.fillText(bot.name.toUpperCase(), 12, 22);
+    const nameStr = (bot.name || CLASSES[bot.cls]?.name || 'UNIT').toUpperCase();
+    ctx.fillText(nameStr, barBoxX + 10, barBoxY + 19);
+    const nameW = ctx.measureText(nameStr).width;
 
+    // HP pill
+    const maxHp = bot.maxHp || CLASSES[bot.cls]?.hp || 100;
+    const hpFrac = bot.hp / maxHp;
+    const pillX = barBoxX + 10 + nameW + 10;
+    const pillY = barBoxY + 9;
+    const pillW = 68;
+    const pillH = 20;
+    drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 10);
+    ctx.fillStyle = hpFrac <= 0.35 ? '#281114' : '#07241c';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = hpFrac <= 0.35 ? '#ff5252' : '#00e5a8';
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.font = '800 12px Inter, monospace';
+    ctx.fillStyle = hpFrac <= 0.35 ? '#ff7373' : '#3df2ba';
+    ctx.fillText(`${Math.ceil(bot.hp)} HP`, pillX + pillW * 0.5, pillY + pillH * 0.5 + 1);
+
+    // Remaining seconds
     ctx.textAlign = 'right';
-    ctx.font = '800 21px Inter, system-ui, sans-serif';
+    ctx.font = '800 17px Inter, system-ui, sans-serif';
     ctx.fillStyle = isFull ? '#ffb74d' : '#58f2ff';
-    ctx.fillText(isFull ? `FULL (${turnTime}s)` : `${rem.toFixed(1)}s / ${turnTime}s`, W - 12, 22);
+    ctx.fillText(isFull ? `FULL (${turnTime}s)` : `${rem.toFixed(1)}s / ${turnTime}s`, barBoxX + barBoxW - 10, barBoxY + 19);
 
-    // Timeline bar
-    const barX = 10;
-    const barY = 42;
-    const barW = W - 20;
-    const barH = 44;
+    // Timeline action segments
+    const barX = barBoxX + 8;
+    const barY = barBoxY + 38;
+    const barW = barBoxW - 16;
+    const barH = 46;
+    drawRoundedRect(ctx, barX, barY, barW, barH, 6);
     ctx.fillStyle = '#060c17';
-    ctx.fillRect(barX, barY, barW, barH);
+    ctx.fill();
+    ctx.lineWidth = 1.5;
     ctx.strokeStyle = isFull ? '#f59e0b' : '#243a5a';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(barX, barY, barW, barH);
+    ctx.stroke();
 
     const usableW = barW - 4;
     if (turnTime > 0) {
@@ -242,44 +356,167 @@ export class HandlePlanner {
         const sw = Math.max(4, (endRatio - startRatio) * usableW - 2);
         if (sx < barX + usableW && sw > 1) {
           ctx.fillStyle = segColors[type] || '#64b5f6';
-          ctx.fillRect(sx, barY + 3, Math.min(sw, barX + usableW - sx), barH - 6);
+          const segW = Math.min(sw, barX + usableW - sx);
+          drawRoundedRect(ctx, sx, barY + 3, segW, barH - 6, 3);
+          ctx.fill();
           const lbl = segShort[type] || '';
-          if (lbl && sw >= 30) {
+          if (lbl && sw >= 26) {
             ctx.textAlign = 'center';
-            ctx.font = '900 17px Inter, system-ui, sans-serif';
+            ctx.textBaseline = 'middle';
+            ctx.font = '900 15px Inter, system-ui, sans-serif';
             ctx.fillStyle = '#06101c';
-            const textStr = sw >= 78 ? `${lbl} ${dur.toFixed(1)}s` : lbl;
-            ctx.fillText(textStr, sx + Math.min(sw, barX + usableW - sx) * 0.5, barY + barH * 0.44);
+            const textStr = sw >= 64 ? `${lbl} ${dur.toFixed(1)}s` : lbl;
+            ctx.fillText(textStr, sx + segW * 0.5, barY + barH * 0.46);
           }
         }
       }
 
       const stepSec = turnTime <= 6 ? 1 : 2;
-      ctx.font = '700 13px monospace';
+      ctx.font = '700 12px monospace';
       ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       for (let s = stepSec; s < turnTime; s += stepSec) {
         const tx = barX + 2 + (s / turnTime) * usableW;
-        ctx.fillStyle = 'rgba(255,255,255,0.45)';
-        ctx.fillRect(tx, barY + 2, 1.5, 10);
-        ctx.fillStyle = 'rgba(220,238,255,0.78)';
+        ctx.fillStyle = 'rgba(255,255,255,0.35)';
+        ctx.fillRect(tx, barY + 2, 1, 8);
+        ctx.fillStyle = 'rgba(220,238,255,0.72)';
         ctx.fillText(`${s}s`, tx, barY + barH - 8);
       }
     }
-    this.quickTlTex.needsUpdate = true;
+
+    // Update rect dynamic properties & draw action buttons
+    for (const r of this.quickMainRects) {
+      if (r.id === 'fire') {
+        r.active = btnState.tool === 'fire';
+        r.disabled = !btnState.canAct;
+      } else if (r.id === 'stance') {
+        r.label = btnState.stanceLabel;
+        r.disabled = !btnState.canAct;
+      } else if (r.id === 'shield') {
+        r.disabled = !btnState.canAct;
+      } else if (r.id === 'watch') {
+        r.active = btnState.tool === 'overwatch';
+        r.disabled = !btnState.canAct;
+      } else if (r.id === 'undo') {
+        r.disabled = !btnState.hasOrders;
+      } else if (r.id === 'clear') {
+        r.disabled = !btnState.hasOrders;
+      } else if (r.id === 'execute') {
+        r.sub = btnState.execSub;
+        r.disabled = false;
+      }
+
+      paintButton(
+        ctx,
+        r.bx,
+        r.by,
+        r.bw,
+        r.bh,
+        r,
+        this.quickHoverId === r.id,
+        this.quickPressId === r.id
+      );
+    }
   }
 
-  _updateQuickBtn(id, patch) {
-    const btn = this.quickBtnMap.get(id);
-    if (!btn) return;
-    Object.assign(btn, patch);
-    btn.hovered = this.quickHoverId === id;
-    paintKeycap(btn);
+  _paintQuickCare(visIds, counts, tool) {
+    const ctx = this.quickCareCtx;
+    const W = this.quickCareCanvas.width;
+    const H = this.quickCareCanvas.height;
+
+    ctx.fillStyle = '#101829';
+    ctx.fillRect(0, 0, W, H);
+
+    drawRoundedRect(ctx, 1.5, 1.5, W - 3, H - 3, 12);
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#ffd54f';
+    ctx.stroke();
+
+    const N = visIds.length;
+    const careMeta = {
+      airstrike: { label: 'AIR', accent: '#ff5252' },
+      robohound: { label: 'HOUND', accent: '#3dd598' },
+      electrobot: { label: 'ELECTRO', accent: '#33ddff' },
+    };
+
+    const bh = 78;
+    const by = 15;
+    const bw = N === 1 ? 160 : N === 2 ? 150 : 110;
+    const gap = N === 1 ? 0 : N === 2 ? 16 : 12;
+    const totalW = N * bw + (N - 1) * gap;
+    const startX = (W - totalW) / 2;
+
+    this.quickCareRects = [];
+    for (let i = 0; i < N; i++) {
+      const id = visIds[i];
+      const meta = careMeta[id] || { label: id.toUpperCase(), accent: '#ffd54f' };
+      const bx = startX + i * (bw + gap);
+      const sub = `×${counts[id] || 1}`;
+      const active = tool === id;
+      const disabled = false;
+
+      const cx = bx + bw * 0.5;
+      const cy = by + bh * 0.5;
+      const localX = (cx / W - 0.5) * 0.136;
+      const localY = -0.109 + (0.5 - cy / H) * 0.038;
+      const hw = (bw / W * 0.136) * 0.5;
+      const hh = (bh / H * 0.038) * 0.5;
+
+      const btnData = {
+        id,
+        x: localX,
+        y: localY,
+        hw,
+        hh,
+        bx,
+        by,
+        bw,
+        bh,
+        label: meta.label,
+        sub,
+        accent: meta.accent,
+        active,
+        disabled,
+      };
+      this.quickCareRects.push(btnData);
+
+      paintButton(
+        ctx,
+        bx,
+        by,
+        bw,
+        bh,
+        btnData,
+        this.quickHoverId === id,
+        this.quickPressId === id
+      );
+    }
+  }
+
+  _repaintMain() {
+    if (!this._lastSelBot) return;
+    this._paintQuickMain(this._lastSelBot, this._lastTl, this._lastTurnTime, this._lastBtnState);
+    this.quickMainTex.needsUpdate = true;
+    const bs = this._lastBtnState;
+    const tl = this._lastTl;
+    const bSig = `${this._lastSelBot.id}|${bs.tool}|${bs.canAct}|${bs.hasOrders}|${bs.stanceLabel}|${bs.execSub}`;
+    const tSig = `${this._lastSelBot.id}|${Math.ceil(this._lastSelBot.hp)}|${this._lastTurnTime}|${tl.total.toFixed(2)}|${(this._lastSelBot.orders || []).map(o => o.type).join(',')}`;
+    this.lastQuickMainSig = `${bSig}|${tSig}|${this.quickHoverId}|${this.quickPressId}`;
+  }
+
+  _repaintCare() {
+    if (!this._lastVisCareIds || !this.quickCareMesh.visible) return;
+    this._paintQuickCare(this._lastVisCareIds, this._lastCareCounts, this._lastCareTool);
+    this.quickCareTex.needsUpdate = true;
+    const c = this._lastCareCounts || {};
+    this.lastQuickCareSig = `${c.airstrike || 0}|${c.robohound || 0}|${c.electrobot || 0}|${this._lastCareTool}|${this.quickHoverId}|${this.quickPressId}`;
   }
 
   setVisible(on) {
     this.group.visible = on;
     if (!on) {
       this.quickGroup.visible = false;
+      this._lastSelBot = null;
       this.elasticString.visible = false;
       this.aimHandle.root.visible = false;
       this.aimState = null;
@@ -299,19 +536,16 @@ export class HandlePlanner {
       emissiveIntensity: 0.85,
       transparent: false,
     });
-    const orbMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0, transparent: false });
     const stemMat = new THREE.MeshBasicMaterial({ color: 0xffd84a, transparent: false });
     const baseMat = new THREE.MeshBasicMaterial({ color: 0xffd84a, transparent: false, side: THREE.DoubleSide });
 
-    const ring = new THREE.Mesh(this._ringGeo, ringMat);
+    const ring = new THREE.Mesh(this._headGeo, ringMat);
     ring.scale.setScalar(1.22);
-    const orb = new THREE.Mesh(this._orbGeo, orbMat);
-    orb.scale.setScalar(1.18);
     const hitSphere = new THREE.Mesh(new THREE.SphereGeometry(0.038, 8, 8), this._hitMat);
     hitSphere.userData.isAimHandle = true;
 
     const headGroup = new THREE.Group();
-    headGroup.add(ring, orb, hitSphere);
+    headGroup.add(ring, hitSphere);
     root.add(headGroup);
 
     const stem = new THREE.Mesh(this._stemGeo, stemMat);
@@ -322,7 +556,7 @@ export class HandlePlanner {
     root.add(baseRing);
 
     this.group.add(root);
-    return { root, headGroup, ring, orb, hitSphere, stem, baseRing, ringMat, orbMat, stemMat, baseMat };
+    return { root, headGroup, ring, hitSphere, stem, baseRing, ringMat, stemMat, baseMat };
   }
 
   _applyAimHandlePalette(kind) {
@@ -330,37 +564,31 @@ export class HandlePlanner {
     if (kind === 'overwatch') {
       ah.ringMat.color.setHex(0xffd84a);
       ah.ringMat.emissive.setHex(0xc49000);
-      ah.orbMat.color.setHex(0xfff3b0);
       ah.stemMat.color.setHex(0xffd84a);
       ah.baseMat.color.setHex(0xffd84a);
     } else if (kind === 'grenade') {
       ah.ringMat.color.setHex(0xffaa33);
       ah.ringMat.emissive.setHex(0xcc6600);
-      ah.orbMat.color.setHex(0xffe2a8);
       ah.stemMat.color.setHex(0xffaa33);
       ah.baseMat.color.setHex(0xffaa33);
     } else if (kind === 'airstrike') {
       ah.ringMat.color.setHex(0xff3b3b);
       ah.ringMat.emissive.setHex(0xb71c1c);
-      ah.orbMat.color.setHex(0xffcdd2);
       ah.stemMat.color.setHex(0xff3b3b);
       ah.baseMat.color.setHex(0xff3b3b);
     } else if (kind === 'robohound') {
       ah.ringMat.color.setHex(0x4eff91);
       ah.ringMat.emissive.setHex(0x00a152);
-      ah.orbMat.color.setHex(0xc8ffe0);
       ah.stemMat.color.setHex(0x4eff91);
       ah.baseMat.color.setHex(0x4eff91);
     } else if (kind === 'electrobot') {
       ah.ringMat.color.setHex(0x33ddff);
       ah.ringMat.emissive.setHex(0x008ba3);
-      ah.orbMat.color.setHex(0xd4f7ff);
       ah.stemMat.color.setHex(0x33ddff);
       ah.baseMat.color.setHex(0x33ddff);
     } else {
       ah.ringMat.color.setHex(0x33ff77);
       ah.ringMat.emissive.setHex(0x00b85c);
-      ah.orbMat.color.setHex(0xc8ffdc);
       ah.stemMat.color.setHex(0x33ff77);
       ah.baseMat.color.setHex(0x33ff77);
     }
@@ -368,8 +596,8 @@ export class HandlePlanner {
 
   invalidatePlanCache() {
     this._tlCache.clear();
-    this.lastQuickBtnSig = '';
-    this.lastQuickTlSig = '';
+    this.lastQuickMainSig = '';
+    this.lastQuickCareSig = '';
     for (const h of this.handles.values()) {
       h.lastStateSig = '';
     }
@@ -539,14 +767,12 @@ export class HandlePlanner {
       transparent: false,
     });
 
-    const ring = new THREE.Mesh(this._ringGeo, ringMat);
-    const orbMat = new THREE.MeshBasicMaterial({ color: 0xc8fbff, transparent: false });
-    const orb = new THREE.Mesh(this._orbGeo, orbMat);
+    const ring = new THREE.Mesh(this._headGeo, ringMat);
     const hitSphere = new THREE.Mesh(this._hitGeo, this._hitMat);
     hitSphere.userData.robotId = r.id;
 
     const headGroup = new THREE.Group();
-    headGroup.add(ring, orb, hitSphere);
+    headGroup.add(ring, hitSphere);
     root.add(headGroup);
 
     const stem = new THREE.Mesh(this._stemGeo, stemMat);
@@ -564,8 +790,6 @@ export class HandlePlanner {
       root,
       headGroup,
       ring,
-      orb,
-      orbMat,
       hitSphere,
       stem,
       selRing,
@@ -642,9 +866,6 @@ export class HandlePlanner {
       const emissiveHex = fullClock
         ? (isSelected ? 0xf57c00 : 0xd84315)
         : (isSelected ? 0x00c888 : 0x1d4ed8);
-      const orbHex = fullClock
-        ? (isSelected ? 0xfff3b0 : 0xffcc80)
-        : (isSelected ? 0xc8fff0 : 0x93c5fd);
 
       // Selected robot gets an unmistakable glowing ground halo around its live position on the map
       h.selRing.visible = isSelected;
@@ -663,14 +884,12 @@ export class HandlePlanner {
         h.ringMat.color.setHex(colorHex);
         h.ringMat.emissive.setHex(emissiveHex);
         h.stemMat.color.setHex(colorHex);
-        h.orbMat.color.setHex(orbHex);
 
         const bob = Math.sin(time * 3.6) * 0.004;
         const topY = HANDLE_HEIGHT + 0.055 + bob;
         h.headGroup.position.set(baseLocal.x, topY, baseLocal.z);
         h.ring.rotation.y = time * 1.8;
         h.ring.scale.setScalar(1.38);
-        h.orb.scale.setScalar(1.25);
 
         const stemLen = Math.max(0.015, topY - baseLocal.y);
         h.stem.visible = true;
@@ -683,13 +902,11 @@ export class HandlePlanner {
           h.ringMat.color.setHex(colorHex);
           h.ringMat.emissive.setHex(emissiveHex);
           h.stemMat.color.setHex(fullClock ? 0xa65e00 : 0x255db0);
-          h.orbMat.color.setHex(orbHex);
 
           const topY = HANDLE_HEIGHT;
           h.headGroup.position.set(baseLocal.x, topY, baseLocal.z);
           h.ring.rotation.y = 0;
           h.ring.scale.setScalar(0.84);
-          h.orb.scale.setScalar(0.9);
 
           const stemLen = Math.max(0.015, topY - baseLocal.y);
           h.stem.visible = true;
@@ -735,52 +952,44 @@ export class HandlePlanner {
       const houndCount = viewerTm?.roboHounds || 0;
       const electroCount = viewerTm?.electroBots || 0;
 
-      const btnSig = `${selBot.id}|${tool}|${canAct}|${hasOrders}|${stanceLabel}|${hasNextHuman}|${queuedOrders}|${airCount}|${houndCount}|${electroCount}`;
-      if (btnSig !== this.lastQuickBtnSig) {
-        this.lastQuickBtnSig = btnSig;
-        this._updateQuickBtn('fire', { active: tool === 'fire', disabled: !canAct });
-        this._updateQuickBtn('stance', { label: stanceLabel, disabled: !canAct });
-        this._updateQuickBtn('shield', { disabled: !canAct });
-        this._updateQuickBtn('watch', { active: tool === 'overwatch', disabled: !canAct });
-        this._updateQuickBtn('undo', { disabled: !hasOrders });
-        this._updateQuickBtn('clear', { disabled: !hasOrders });
-        this._updateQuickBtn('execute', {
-          label: 'EXECUTE ▸',
-          sub: hasNextHuman ? 'NEXT PLAYER' : (queuedOrders > 0 ? `${queuedOrders} READY` : 'RUN TURN'),
-          disabled: false,
-        });
+      const btnSig = `${selBot.id}|${tool}|${canAct}|${hasOrders}|${stanceLabel}|${hasNextHuman}|${queuedOrders}`;
+      const tlSig = `${selBot.id}|${Math.ceil(selBot.hp)}|${sim.turnTime}|${tl.total.toFixed(2)}|${(selBot.orders || []).map(o => o.type).join(',')}`;
+      const mainSig = `${btnSig}|${tlSig}|${this.quickHoverId}|${this.quickPressId}`;
 
-        const counts = { airstrike: airCount, robohound: houndCount, electrobot: electroCount };
-        const visIds = this.quickCareIds.filter(id => counts[id] > 0);
-        const showCare = visIds.length > 0;
-        this.quickCarePlate.visible = showCare;
-        this.quickCareBorder.visible = showCare;
+      this._lastSelBot = selBot;
+      this._lastTl = tl;
+      this._lastTurnTime = sim.turnTime;
+      this._lastBtnState = {
+        canAct,
+        hasOrders,
+        stanceLabel,
+        execLabel: 'EXECUTE ▸',
+        execSub: hasNextHuman ? 'NEXT PLAYER' : (queuedOrders > 0 ? `${queuedOrders} READY` : 'RUN TURN'),
+        tool,
+      };
 
-        const xsByLen = {
-          1: [0],
-          2: [-0.028, 0.028],
-          3: [-0.042, 0, 0.042],
-        };
-        const xs = xsByLen[visIds.length] || [];
-        let vi = 0;
-        for (const id of this.quickCareIds) {
-          const btn = this.quickBtnMap.get(id);
-          if (!btn) continue;
-          const cnt = counts[id];
-          const vis = cnt > 0;
-          btn.visible = vis;
-          btn.group.visible = vis;
-          if (vis) {
-            btn.group.position.set(xs[vi++], -0.104, 0.003);
-            this._updateQuickBtn(id, { sub: `×${cnt}`, active: tool === id, disabled: false });
-          }
-        }
+      if (mainSig !== this.lastQuickMainSig) {
+        this.lastQuickMainSig = mainSig;
+        this._repaintMain();
       }
 
-      const tlSig = `${selBot.id}|${Math.ceil(selBot.hp)}|${sim.turnTime}|${tl.total.toFixed(2)}|${(selBot.orders || []).map(o => o.type).join(',')}`;
-      if (tlSig !== this.lastQuickTlSig) {
-        this.lastQuickTlSig = tlSig;
-        this._paintQuickTimeline(selBot, tl, sim.turnTime);
+      const counts = { airstrike: airCount, robohound: houndCount, electrobot: electroCount };
+      const visIds = this.quickCareIds.filter(id => counts[id] > 0);
+      const showCare = visIds.length > 0;
+      this.quickCareMesh.visible = showCare;
+
+      if (showCare) {
+        this._lastVisCareIds = visIds;
+        this._lastCareCounts = counts;
+        this._lastCareTool = tool;
+        const careSig = `${airCount}|${houndCount}|${electroCount}|${tool}|${this.quickHoverId}|${this.quickPressId}`;
+        if (careSig !== this.lastQuickCareSig) {
+          this.lastQuickCareSig = careSig;
+          this._repaintCare();
+        }
+      } else {
+        this.quickCareRects = [];
+        this.lastQuickCareSig = '';
       }
 
       this.arenaRoot.updateMatrixWorld();
@@ -806,6 +1015,7 @@ export class HandlePlanner {
       this.quickGroup.visible = true;
     } else {
       this.quickGroup.visible = false;
+      this._lastSelBot = null;
     }
 
     // Secondary 3D grab handle for Loot-Box Deployables (Air Strike / RoboHound / ElectroBot) OR Watch / Fire / Grenade aiming
@@ -1000,62 +1210,106 @@ export class HandlePlanner {
   }
 
   triggerQuickPress(id) {
-    const btn = this.quickBtnMap.get(id);
-    if (btn) btn.pressAnim = 1;
+    this.quickPressId = id;
+    this.quickPressTimer = 0.12; // ~120ms visual press flash
+    if (!this.quickGroup.visible) return;
+    const affectsMain = this.quickMainRects.some(r => r.id === id);
+    const affectsCare = this.quickCareMesh.visible && this.quickCareRects.some(r => r.id === id);
+    if (affectsMain) this._repaintMain();
+    if (affectsCare) this._repaintCare();
   }
 
   setQuickHoverId(id) {
     if (this.quickHoverId === id) return;
+    const oldId = this.quickHoverId;
     this.quickHoverId = id;
-    for (const btn of this.quickButtons) {
-      btn.hovered = btn.id === id;
-      paintKeycap(btn);
-    }
+    if (!this.quickGroup.visible) return;
+    const affectsMain = this.quickMainRects.some(r => r.id === oldId || r.id === id);
+    const affectsCare = this.quickCareMesh.visible && this.quickCareRects.some(r => r.id === oldId || r.id === id);
+    if (affectsMain) this._repaintMain();
+    if (affectsCare) this._repaintCare();
   }
 
   stepAnimations(dt) {
-    for (const btn of this.quickButtons) {
-      if (btn.pressAnim > 0) {
-        btn.pressAnim = Math.max(0, btn.pressAnim - dt * 6.5);
+    if (this.quickPressTimer > 0) {
+      this.quickPressTimer = Math.max(0, this.quickPressTimer - dt);
+      if (this.quickPressTimer === 0 && this.quickPressId != null) {
+        const id = this.quickPressId;
+        this.quickPressId = null;
+        if (this.quickGroup.visible) {
+          const affectsMain = this.quickMainRects.some(r => r.id === id);
+          const affectsCare = this.quickCareMesh.visible && this.quickCareRects.some(r => r.id === id);
+          if (affectsMain) this._repaintMain();
+          if (affectsCare) this._repaintCare();
+        }
       }
-      const pressDepth = btn.pressAnim * 0.0065;
-      const hoverLift = btn.hovered && !btn.disabled ? 0.0024 : 0;
-      btn.capMesh.position.z = btn.depth * 0.65 - pressDepth + hoverLift;
     }
   }
 
   hitTestQuickActionPoint(worldPoint) {
     if (!this.group.visible || !this.quickGroup.visible || !worldPoint) return null;
-    let best = null;
+    _qTmpPos.copy(worldPoint);
+    this.quickGroup.worldToLocal(_qTmpPos);
+    if (Math.abs(_qTmpPos.z) > 0.055) return null;
+
+    let bestId = null;
     let bestD = Infinity;
-    for (const btn of this.quickButtons) {
-      if (!btn.visible || btn.disabled) continue;
-      _qTmpPos.copy(worldPoint);
-      btn.group.worldToLocal(_qTmpPos);
-      if (Math.abs(_qTmpPos.z) > 0.055) continue;
-      const dx = Math.abs(_qTmpPos.x);
-      const dy = Math.abs(_qTmpPos.y);
-      if (dx <= btn.w * 0.60 && dy <= btn.h * 0.70) {
+
+    for (const r of this.quickMainRects) {
+      if (r.disabled) continue;
+      const dx = Math.abs(_qTmpPos.x - r.x);
+      const dy = Math.abs(_qTmpPos.y - r.y);
+      if (dx <= r.hw * 1.15 && dy <= r.hh * 1.25) {
         const d = dx + dy * 1.3 + Math.abs(_qTmpPos.z) * 0.5;
         if (d < bestD) {
           bestD = d;
-          best = btn.id;
+          bestId = r.id;
         }
       }
     }
-    return best;
+
+    if (this.quickCareMesh.visible) {
+      for (const r of this.quickCareRects) {
+        if (r.disabled) continue;
+        const dx = Math.abs(_qTmpPos.x - r.x);
+        const dy = Math.abs(_qTmpPos.y - r.y);
+        if (dx <= r.hw * 1.15 && dy <= r.hh * 1.25) {
+          const d = dx + dy * 1.3 + Math.abs(_qTmpPos.z) * 0.5;
+          if (d < bestD) {
+            bestD = d;
+            bestId = r.id;
+          }
+        }
+      }
+    }
+
+    return bestId;
   }
 
   hitTestQuickActionRay(raycaster) {
     if (!this.group.visible || !this.quickGroup.visible) return null;
-    const targets = [];
-    for (const btn of this.quickButtons) {
-      if (btn.visible && !btn.disabled) targets.push(btn.capMesh);
-    }
-    if (!targets.length) return null;
+
+    const targets = [this.quickMainMesh];
+    if (this.quickCareMesh.visible) targets.push(this.quickCareMesh);
+
     const hits = raycaster.intersectObjects(targets, false);
     if (!hits.length) return null;
-    return { id: hits[0].object.userData.hudBtnId, distance: hits[0].distance, point: hits[0].point };
+
+    for (const hit of hits) {
+      _qTmpPos.copy(hit.point);
+      this.quickGroup.worldToLocal(_qTmpPos);
+
+      const isMain = hit.object === this.quickMainMesh;
+      const rects = isMain ? this.quickMainRects : this.quickCareRects;
+
+      for (const r of rects) {
+        if (r.disabled) continue;
+        if (Math.abs(_qTmpPos.x - r.x) <= r.hw && Math.abs(_qTmpPos.y - r.y) <= r.hh) {
+          return { id: r.id, distance: hit.distance, dist: hit.distance, point: hit.point };
+        }
+      }
+    }
+    return null;
   }
 
   findHandleAtPoint(worldPoint) {
