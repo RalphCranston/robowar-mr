@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import { CLASSES } from '../core/config.js';
+import { CLASSES, WEAPONS, SIGHT_RANGE, TILE } from '../core/config.js';
 import { createRobotModel, poseRobot } from '../core/models.js';
 import { projectTimeline, orderDuration, splitMovePathByTime } from '../core/sim.js';
 import { createKeycap3D, paintKeycap } from './palmHud.js';
 
 const HANDLE_HEIGHT = 0.115; // 11.5cm above tabletop (cleanly clears miniature houses/trees)
+const AIM_HANDLE_HEIGHT = 0.130; // 13cm above tabletop for Watch/Fire/Grenade handle
 const RING_RADIUS = 0.020;   // 2.0cm pinch ring radius
 const GRAB_RADIUS = 0.068;   // 6.8cm comfortable hand/controller grab radius
 
@@ -48,6 +49,12 @@ export class HandlePlanner {
 
     this.activePull = null;
     this._dragGhost = null;
+
+    // Secondary 3D grab handle at end of Watch / Fire cone or Grenade landing spot
+    this.aimState = null;
+    this.activeAimPull = null;
+    this.lastAimPreviewSig = '';
+    this.aimHandle = this._buildAimHandle();
 
     // Floating non-Move quick-action cluster beside the selected robot's handle (billboarded in scene space)
     this.quickGroup = new THREE.Group();
@@ -220,9 +227,161 @@ export class HandlePlanner {
     if (!on) {
       this.quickGroup.visible = false;
       this.elasticString.visible = false;
+      this.aimHandle.root.visible = false;
+      this.aimState = null;
+      this.activeAimPull = null;
+      this.lastAimPreviewSig = '';
       this._hideDragGhost();
       for (const g of this.waypointGhosts.values()) g.rig.root.visible = false;
     }
+  }
+
+  _buildAimHandle() {
+    const root = new THREE.Group();
+    root.visible = false;
+    const ringMat = new THREE.MeshStandardMaterial({
+      color: 0xffd84a,
+      emissive: 0xc49000,
+      emissiveIntensity: 1.0,
+      roughness: 0.25,
+      metalness: 0.25,
+    });
+    const orbMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0, transparent: true, opacity: 0.94 });
+    const stemMat = new THREE.MeshBasicMaterial({ color: 0xffd84a, transparent: true, opacity: 0.85 });
+    const baseMat = new THREE.MeshBasicMaterial({ color: 0xffd84a, transparent: true, opacity: 0.90, side: THREE.DoubleSide });
+
+    const ring = new THREE.Mesh(this._ringGeo, ringMat);
+    ring.scale.setScalar(1.22);
+    const orb = new THREE.Mesh(this._orbGeo, orbMat);
+    orb.scale.setScalar(1.18);
+    const hitSphere = new THREE.Mesh(new THREE.SphereGeometry(0.038, 10, 10), this._hitMat);
+    hitSphere.userData.isAimHandle = true;
+
+    const headGroup = new THREE.Group();
+    headGroup.add(ring, orb, hitSphere);
+    root.add(headGroup);
+
+    const stem = new THREE.Mesh(this._stemGeo, stemMat);
+    root.add(stem);
+
+    const baseRing = new THREE.Mesh(new THREE.RingGeometry(0.014, 0.022, 24), baseMat);
+    baseRing.rotation.x = -Math.PI / 2;
+    root.add(baseRing);
+
+    this.group.add(root);
+    return { root, headGroup, ring, orb, hitSphere, stem, baseRing, ringMat, orbMat, stemMat, baseMat };
+  }
+
+  _applyAimHandlePalette(kind) {
+    const ah = this.aimHandle;
+    if (kind === 'overwatch') {
+      ah.ringMat.color.setHex(0xffd84a);
+      ah.ringMat.emissive.setHex(0xc49000);
+      ah.orbMat.color.setHex(0xfff3b0);
+      ah.stemMat.color.setHex(0xffd84a);
+      ah.baseMat.color.setHex(0xffd84a);
+    } else if (kind === 'grenade') {
+      ah.ringMat.color.setHex(0xffaa33);
+      ah.ringMat.emissive.setHex(0xcc6600);
+      ah.orbMat.color.setHex(0xffe2a8);
+      ah.stemMat.color.setHex(0xffaa33);
+      ah.baseMat.color.setHex(0xffaa33);
+    } else {
+      ah.ringMat.color.setHex(0x33ff77);
+      ah.ringMat.emissive.setHex(0x00b85c);
+      ah.orbMat.color.setHex(0xc8ffdc);
+      ah.stemMat.color.setHex(0x33ff77);
+      ah.baseMat.color.setHex(0x33ff77);
+    }
+  }
+
+  _clampRayToMap(sim, sx, sy, ang, dist) {
+    const minX = 1.1, maxX = sim.map.w - 1.1;
+    const minY = 1.1, maxY = sim.map.h - 1.1;
+    const cx = Math.cos(ang), cy = Math.sin(ang);
+    let maxT = dist;
+    if (cx > 1e-5) maxT = Math.min(maxT, (maxX - sx) / cx);
+    else if (cx < -1e-5) maxT = Math.min(maxT, (minX - sx) / cx);
+    if (cy > 1e-5) maxT = Math.min(maxT, (maxY - sy) / cy);
+    else if (cy < -1e-5) maxT = Math.min(maxT, (minY - sy) / cy);
+    const t = THREE.MathUtils.clamp(maxT, 0.8, dist);
+    return {
+      x: THREE.MathUtils.clamp(sx + cx * t, minX, maxX),
+      y: THREE.MathUtils.clamp(sy + cy * t, minY, maxY),
+    };
+  }
+
+  _clampGrenadeTarget(sim, sx, sy, rawX, rawY, maxRange) {
+    const W = sim.map.w, H = sim.map.h;
+    const ix = THREE.MathUtils.clamp(rawX, 1.2, W - 1.2);
+    const iy = THREE.MathUtils.clamp(rawY, 1.2, H - 1.2);
+    const dx = ix - sx, dy = iy - sy;
+    const rawDist = Math.hypot(dx, dy);
+    const overRange = rawDist > maxRange;
+    let x = ix, y = iy;
+    if (overRange && rawDist > 1e-5) {
+      const s = maxRange / rawDist;
+      x = THREE.MathUtils.clamp(sx + dx * s, 1.2, W - 1.2);
+      y = THREE.MathUtils.clamp(sy + dy * s, 1.2, H - 1.2);
+    }
+
+    let snappedWall = false;
+    if (sim.map.get(Math.floor(x), Math.floor(y)) === TILE.WALL) {
+      const gx = Math.floor(x), gy = Math.floor(y);
+      let best = null;
+      let bestD = Infinity;
+      for (let rad = 1; rad <= 4; rad++) {
+        for (let ox = -rad; ox <= rad; ox++) {
+          for (let oy = -rad; oy <= rad; oy++) {
+            if (Math.abs(ox) !== rad && Math.abs(oy) !== rad) continue;
+            const tx = THREE.MathUtils.clamp(gx + ox, 1, W - 2);
+            const ty = THREE.MathUtils.clamp(gy + oy, 1, H - 2);
+            if (sim.map.get(tx, ty) === TILE.WALL) continue;
+            const cx = tx + 0.5, cy = ty + 0.5;
+            if (Math.hypot(cx - sx, cy - sy) > maxRange + 0.25) continue;
+            const d = (cx - x) ** 2 + (cy - y) ** 2;
+            if (d < bestD) { bestD = d; best = { x: cx, y: cy }; }
+          }
+        }
+        if (best) break;
+      }
+      if (best) {
+        x = best.x;
+        y = best.y;
+        snappedWall = true;
+      }
+    }
+
+    return {
+      x,
+      y,
+      clamped: overRange || snappedWall,
+      valid: sim.map.get(Math.floor(x), Math.floor(y)) !== TILE.WALL,
+    };
+  }
+
+  _pickDefaultAimEnemy(sim, viewerTeam, sx, sy, maxRange = Infinity) {
+    let best = null;
+    let bestD = maxRange;
+    for (const u of sim.robots) {
+      if (!u.alive || u.team === viewerTeam) continue;
+      if (u.cls === 'electrobot' && !u.revealed) continue;
+      if (this.world.visibleSet && !this.world.visibleSet.has(u.id)) continue;
+      const d = Math.hypot(u.x - sx, u.y - sy);
+      if (d < bestD) {
+        bestD = d;
+        best = u;
+      }
+    }
+    return best;
+  }
+
+  isAimHandleVisible() {
+    return Boolean(this.group.visible && this.aimHandle.root.visible);
+  }
+
+  invalidateAimPreview() {
+    this.lastAimPreviewSig = '';
   }
 
   _ensureHandle(r) {
@@ -450,6 +609,109 @@ export class HandlePlanner {
     } else {
       this.quickGroup.visible = false;
     }
+
+    // Secondary 3D grab handle for Watch / Fire / Grenade aiming
+    if (selBot && selBot.alive && selBot.team === viewerTeam && !this.activePull && (tool === 'overwatch' || tool === 'fire')) {
+      const tl = projectTimeline(selBot, selBot.orders, sim.turnTime);
+      const remTime = Math.max(0, sim.turnTime - tl.total);
+      const st = tl.endState;
+      const w = WEAPONS[CLASSES[selBot.cls].weapon];
+      const isGrenade = tool === 'fire' && w.kind === 'grenade';
+      const queuedFires = selBot.orders.filter(o => o.type === 'fire').length;
+      const hasAmmo = !isGrenade || w.ammo == null || queuedFires < selBot.ammo;
+
+      if (remTime <= 0.10 || !hasAmmo) {
+        this.aimHandle.root.visible = false;
+        this.aimState = null;
+        if (this.lastAimPreviewSig) {
+          this.lastAimPreviewSig = '';
+          this.world.clearTargeting();
+        }
+      } else {
+        const coneDist = Math.min(w.range * 1.2, SIGHT_RANGE);
+        if (!this.aimState || this.aimState.robotId !== selBot.id || this.aimState.tool !== tool || this.aimState.isGrenade !== isGrenade) {
+          let initAng = st.heading;
+          const enemy = this._pickDefaultAimEnemy(
+            sim,
+            viewerTeam,
+            st.x,
+            st.y,
+            isGrenade ? w.range : Infinity
+          );
+          if (enemy && (tool === 'fire' || isGrenade)) {
+            initAng = Math.atan2(enemy.y - st.y, enemy.x - st.x);
+          }
+          if (isGrenade) {
+            const rawTx = enemy ? enemy.x : (st.x + Math.cos(initAng) * 5.5);
+            const rawTy = enemy ? enemy.y : (st.y + Math.sin(initAng) * 5.5);
+            const clamped = this._clampGrenadeTarget(sim, st.x, st.y, rawTx, rawTy, w.range);
+            this.aimState = {
+              robotId: selBot.id,
+              tool,
+              isGrenade: true,
+              angle: initAng,
+              tx: clamped.x,
+              ty: clamped.y,
+              clamped: clamped.clamped,
+            };
+          } else {
+            const tip = this._clampRayToMap(sim, st.x, st.y, initAng, coneDist);
+            this.aimState = {
+              robotId: selBot.id,
+              tool,
+              isGrenade: false,
+              angle: initAng,
+              tx: tip.x,
+              ty: tip.y,
+              clamped: false,
+            };
+          }
+          this.lastAimPreviewSig = '';
+        }
+
+        if (!this.activeAimPull) {
+          if (isGrenade) {
+            const clamped = this._clampGrenadeTarget(sim, st.x, st.y, this.aimState.tx, this.aimState.ty, w.range);
+            this.aimState.tx = clamped.x;
+            this.aimState.ty = clamped.y;
+            this.aimState.clamped = clamped.clamped;
+          } else {
+            const tip = this._clampRayToMap(sim, st.x, st.y, this.aimState.angle, coneDist);
+            this.aimState.tx = tip.x;
+            this.aimState.ty = tip.y;
+          }
+
+          this._applyAimHandlePalette(isGrenade ? 'grenade' : tool);
+          const tipLocal = this.world.simToArenaLocal(this.aimState.tx, this.aimState.ty, 0.02);
+          const bob = Math.sin(time * 3.8) * 0.004;
+          const topY = AIM_HANDLE_HEIGHT + bob;
+          this.aimHandle.root.visible = true;
+          this.aimHandle.headGroup.position.set(tipLocal.x, topY, tipLocal.z);
+          this.aimHandle.ring.rotation.y = time * 1.9;
+
+          const stemLen = Math.max(0.015, topY - tipLocal.y);
+          this.aimHandle.stem.visible = true;
+          this.aimHandle.stem.position.set(tipLocal.x, tipLocal.y + stemLen * 0.5, tipLocal.z);
+          this.aimHandle.stem.scale.set(1.25, stemLen, 1.25);
+
+          this.aimHandle.baseRing.visible = true;
+          this.aimHandle.baseRing.position.set(tipLocal.x, tipLocal.y + 0.003, tipLocal.z);
+
+          const previewSig = `${selBot.id}|${tool}|${st.x.toFixed(2)},${st.y.toFixed(2)}|${this.aimState.tx.toFixed(2)},${this.aimState.ty.toFixed(2)}`;
+          if (previewSig !== this.lastAimPreviewSig) {
+            this.lastAimPreviewSig = previewSig;
+            this.world.drawTargetingPreview(selBot, st, this.aimState.tx, this.aimState.ty, null, tool);
+          }
+        }
+      }
+    } else {
+      this.aimHandle.root.visible = false;
+      if (!this.activeAimPull) this.aimState = null;
+      if (this.lastAimPreviewSig) {
+        this.lastAimPreviewSig = '';
+        this.world.clearTargeting();
+      }
+    }
   }
 
   triggerQuickPress(id) {
@@ -537,6 +799,161 @@ export class HandlePlanner {
       return hits[0].object.userData.robotId ?? null;
     }
     return null;
+  }
+
+  findAimHandleAtPoint(worldPoint) {
+    if (!this.isAimHandleVisible() || !worldPoint) return false;
+    const tmp = new THREE.Vector3();
+    this.aimHandle.headGroup.getWorldPosition(tmp);
+    return worldPoint.distanceTo(tmp) < 0.078;
+  }
+
+  raycastAimHandle(raycaster) {
+    if (!this.isAimHandleVisible()) return false;
+    const hits = raycaster.intersectObject(this.aimHandle.hitSphere, false);
+    return hits.length > 0;
+  }
+
+  beginAimPull(sim, viewerTeam, tool) {
+    if (!sim || !this.aimState || !this.isAimHandleVisible()) return false;
+    const r = sim.entity(this.aimState.robotId);
+    if (!r || !r.alive || r.team !== viewerTeam || r.autonomous) return false;
+    const tl = projectTimeline(r, r.orders, sim.turnTime);
+    const remTime = Math.max(0, sim.turnTime - tl.total);
+    if (remTime <= 0.10) return false;
+    const w = WEAPONS[CLASSES[r.cls].weapon];
+    this.activeAimPull = {
+      robotId: r.id,
+      tool,
+      isGrenade: tool === 'fire' && w.kind === 'grenade',
+      fromSt: tl.final,
+      w,
+      remTime,
+    };
+    return true;
+  }
+
+  updateAimPull(worldPoint, sim) {
+    const pull = this.activeAimPull;
+    if (!pull || !this.aimState || !sim) return null;
+    const r = sim.entity(pull.robotId);
+    if (!r) return null;
+
+    const localPt = this.arenaRoot.worldToLocal(worldPoint.clone());
+    localPt.y = Math.max(0.045, localPt.y);
+    this.aimHandle.headGroup.position.copy(localPt);
+    this.aimHandle.stem.visible = false;
+
+    const simPt = this.world.worldPointToSim(worldPoint);
+    const st = pull.fromSt;
+    const w = pull.w;
+
+    let clamped = false;
+    if (pull.isGrenade) {
+      const res = this._clampGrenadeTarget(sim, st.x, st.y, simPt.x, simPt.y, w.range);
+      this.aimState.tx = res.x;
+      this.aimState.ty = res.y;
+      this.aimState.clamped = res.clamped;
+      clamped = res.clamped;
+      this.aimState.angle = Math.atan2(res.y - st.y, res.x - st.x);
+      this.world.drawTargetingPreview(r, st, res.x, res.y, null, 'fire');
+    } else {
+      const dx = simPt.x - st.x;
+      const dy = simPt.y - st.y;
+      if (Math.hypot(dx, dy) > 0.25) {
+        this.aimState.angle = Math.atan2(dy, dx);
+      }
+      const coneDist = Math.min(w.range * 1.2, SIGHT_RANGE);
+      const tip = this._clampRayToMap(sim, st.x, st.y, this.aimState.angle, coneDist);
+      this.aimState.tx = tip.x;
+      this.aimState.ty = tip.y;
+      this.aimState.clamped = false;
+      this.world.drawTargetingPreview(r, st, tip.x, tip.y, null, pull.tool);
+    }
+
+    const baseLocal = this.world.simToArenaLocal(this.aimState.tx, this.aimState.ty, 0.02);
+    this.aimHandle.baseRing.position.set(baseLocal.x, baseLocal.y + 0.003, baseLocal.z);
+
+    const anchorLocal = this.world.simToArenaLocal(this.aimState.tx, this.aimState.ty, 0.06);
+    const delta = new THREE.Vector3().subVectors(localPt, anchorLocal);
+    const len = Math.max(0.002, delta.length());
+    this.elasticString.visible = true;
+    this.elasticString.position.copy(anchorLocal).addScaledVector(delta, 0.5);
+    this.elasticString.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.clone().normalize());
+
+    const stretchFactor = clamped ? Math.min(2.4, 1 + len * 3.0) : 1.0;
+    const thickness = THREE.MathUtils.clamp(1.15 / Math.sqrt(stretchFactor), 0.55, 1.15);
+    this.elasticString.scale.set(thickness, len, thickness);
+
+    const defaultHex = pull.isGrenade ? 0xffaa33 : (pull.tool === 'overwatch' ? 0xffd84a : 0x33ff77);
+    const colHex = clamped ? 0xffd54f : defaultHex;
+    this.stringMat.color.setHex(colHex);
+    this.aimHandle.ringMat.color.setHex(colHex);
+
+    const estOrder = pull.tool === 'overwatch'
+      ? { type: 'overwatch', angle: this.aimState.angle, dur: Math.min(2.0, pull.remTime) }
+      : { type: 'fire', tx: this.aimState.tx, ty: this.aimState.ty };
+    const { dur } = orderDuration(r, estOrder, st);
+    return {
+      clamped,
+      dur,
+      rem: pull.remTime,
+      valid: true,
+      invalid: false,
+      robotName: r.name,
+    };
+  }
+
+  commitAimPull(sim) {
+    const pull = this.activeAimPull;
+    const state = this.aimState;
+    this.activeAimPull = null;
+    this.elasticString.visible = false;
+    this.lastAimPreviewSig = '';
+
+    if (!pull || !state || !sim) return null;
+    const r = sim.entity(pull.robotId);
+    if (!r || !r.alive) return null;
+
+    if (pull.tool === 'overwatch') {
+      const dur = +Math.min(2.0, pull.remTime).toFixed(2);
+      if (dur <= 0.05) return null;
+      return {
+        order: { type: 'overwatch', angle: state.angle, dur },
+        tool: 'overwatch',
+        isGrenade: false,
+      };
+    }
+
+    if (pull.isGrenade) {
+      const res = this._clampGrenadeTarget(sim, pull.fromSt.x, pull.fromSt.y, state.tx, state.ty, pull.w.range);
+      if (!res.valid) return null;
+      return {
+        order: { type: 'fire', tx: res.x, ty: res.y },
+        tool: 'fire',
+        isGrenade: true,
+      };
+    }
+
+    // Non-grenade fire: project target cleanly along the cone direction
+    const st = pull.fromSt;
+    const preview = this.world.drawTargetingPreview(r, st, state.tx, state.ty, null, 'fire');
+    const aimDist = Math.max(4.0, preview?.dist || 12.0);
+    return {
+      order: {
+        type: 'fire',
+        tx: st.x + Math.cos(state.angle) * aimDist,
+        ty: st.y + Math.sin(state.angle) * aimDist,
+      },
+      tool: 'fire',
+      isGrenade: false,
+    };
+  }
+
+  cancelAimPull() {
+    this.activeAimPull = null;
+    this.elasticString.visible = false;
+    this.lastAimPreviewSig = '';
   }
 
   _showDragGhost(r, teamColor) {
@@ -757,6 +1174,7 @@ export class HandlePlanner {
 
   cancelPull() {
     this.activePull = null;
+    this.activeAimPull = null;
     this.elasticString.visible = false;
     this._hideDragGhost();
     this.world.drawPreview(null);

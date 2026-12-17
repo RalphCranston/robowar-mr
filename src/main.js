@@ -368,6 +368,7 @@ function openSetupMenu(fromRemote = false) {
   if (!fromRemote && netplay.isConnected()) {
     netplay.send({ type: 'return_setup' });
   }
+  planner.cancelAimPull();
   planner.cancelPull();
   planner.setVisible(false);
   world.clearCombatFX();
@@ -607,6 +608,7 @@ function refreshPlan() {
   world.drawPreview(null);
   world.drawPlans(myUnits, sim, selectedId, sim.turnTime, team.pendingAirStrikes);
   world.clearTargeting();
+  planner.invalidateAimPreview();
 }
 
 function addOrder(order) {
@@ -991,8 +993,9 @@ function handleSetupAction(hit) {
 
 function openExecuteConfirm() {
   if (!sim || phase !== 'plan') return;
+  planner.cancelAimPull();
   planner.cancelPull();
-  if (activeGrab?.kind === 'handle') {
+  if (activeGrab?.kind === 'handle' || activeGrab?.kind === 'aim_handle') {
     activeGrab = null;
     pullTelemetry = null;
   }
@@ -1085,12 +1088,14 @@ function handleHudButton(id) {
       audio.ui('ok');
       break;
     case 'move':
-      if (phase === 'plan') { tool = 'move'; hintText = ''; audio.ui(); refreshPlan(); }
+      if (phase === 'plan') { planner.cancelAimPull(); tool = 'move'; hintText = ''; audio.ui(); refreshPlan(); }
       break;
     case 'fire':
       if (phase === 'plan' && r) {
+        planner.cancelAimPull();
         tool = 'fire';
-        hintText = r.cls === 'grenadier' ? 'POINT TARGET FOR GRENADE' : 'POINT DIRECTION ON MAP TO FIRE';
+        planner.invalidateAimPreview();
+        hintText = r.cls === 'grenadier' ? 'DRAG ORANGE HANDLE TO AIM GRENADE' : 'DRAG GREEN HANDLE TO AIM FIRE';
         audio.ui();
         refreshPlan();
       }
@@ -1112,8 +1117,10 @@ function handleHudButton(id) {
       if (phase === 'plan' && r) {
         const rem = remainingTime(r);
         if (rem <= 0.05) { audio.ui('bad'); hintText = 'TURN CLOCK FULL'; break; }
+        planner.cancelAimPull();
         tool = 'overwatch';
-        hintText = 'POINT DIRECTION ON MAP TO WATCH (2.0s)';
+        planner.invalidateAimPreview();
+        hintText = 'DRAG YELLOW HANDLE TO AIM WATCH (2.0s)';
         audio.ui();
         refreshPlan();
       }
@@ -1686,7 +1693,7 @@ function tryStartPointInteraction(worldPoint, sourceId) {
     }
   }
 
-  // 3. Selected robot quick-action buttons & vertical grab handle
+  // 3. Selected robot quick-action buttons, secondary aim handle & vertical move handles
   if (phase === 'plan') {
     const qBtn = planner.hitTestQuickActionPoint(worldPoint);
     if (qBtn) {
@@ -1698,8 +1705,16 @@ function tryStartPointInteraction(worldPoint, sourceId) {
       }
       return true;
     }
+    if (planner.findAimHandleAtPoint(worldPoint) && planner.beginAimPull(sim, viewerTeam, tool)) {
+      activeGrab = { kind: 'aim_handle', source: sourceId, robotId: selectedId };
+      return true;
+    }
     const rid = planner.findHandleAtPoint(worldPoint);
     if (rid != null) {
+      if (tool !== 'move') {
+        planner.cancelAimPull();
+        tool = 'move';
+      }
       selectRobot(rid);
       if (planner.beginPull(rid, sim, viewerTeam)) {
         activeGrab = { kind: 'handle', source: sourceId, robotId: rid };
@@ -1718,6 +1733,29 @@ function finishActiveGrab(sourceId, endWorldPoint = null) {
       refreshPlan();
     }
     pullTelemetry = null;
+  } else if (activeGrab.kind === 'aim_handle') {
+    const res = planner.commitAimPull(sim);
+    pullTelemetry = null;
+    if (res?.order) {
+      const ok = addOrder(res.order);
+      const r = selRobot();
+      const rem = r ? remainingTime(r) : 0;
+      const queuedFires = r ? r.orders.filter(o => o.type === 'fire').length : 0;
+      const hasAmmo = !res.isGrenade || !r || queuedFires < r.ammo;
+      if (ok && rem > 0.10 && hasAmmo) {
+        tool = res.tool;
+        planner.invalidateAimPreview();
+        hintText = res.tool === 'overwatch'
+          ? 'WATCH QUEUED — DRAG HANDLE FOR ANOTHER OR PICK MOVE'
+          : (res.isGrenade ? 'GRENADE QUEUED — DRAG HANDLE FOR ANOTHER OR PICK MOVE' : 'FIRE QUEUED — DRAG HANDLE FOR ANOTHER OR PICK MOVE');
+      } else {
+        tool = 'move';
+      }
+      refreshPlan();
+    } else {
+      planner.invalidateAimPreview();
+      refreshPlan();
+    }
   } else if (activeGrab.kind === 'setup_drag') {
     const res = setupMenu.endDrag(endWorldPoint);
     if (res.handled) audio.ui(res.added ? 'ok' : undefined);
@@ -1730,6 +1768,8 @@ function applyGrabWorldPoint(worldPoint) {
   if (!activeGrab) return;
   if (activeGrab.kind === 'handle') {
     pullTelemetry = planner.updatePull(worldPoint, sim);
+  } else if (activeGrab.kind === 'aim_handle') {
+    pullTelemetry = planner.updateAimPull(worldPoint, sim);
   } else if (activeGrab.kind === 'setup_drag') {
     setupMenu.updateDrag(worldPoint);
   }
@@ -1806,8 +1846,17 @@ for (let i = 0; i < 2; i++) {
         return;
       }
 
+      if (planner.raycastAimHandle(_raycaster) && planner.beginAimPull(sim, viewerTeam, tool)) {
+        activeGrab = { kind: 'aim_handle', source: `ctrl${i}`, robotId: selectedId, rayMode: true };
+        return;
+      }
+
       const rid = planner.raycastHandles(_raycaster);
       if (rid != null) {
+        if (tool !== 'move') {
+          planner.cancelAimPull();
+          tool = 'move';
+        }
         selectRobot(rid);
         if (planner.beginPull(rid, sim, viewerTeam)) {
           activeGrab = { kind: 'handle', source: `ctrl${i}`, robotId: rid, rayMode: true };
@@ -1815,7 +1864,7 @@ for (let i = 0; i < 2; i++) {
         }
       }
 
-      if (_raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
+      if (tool !== 'fire' && tool !== 'overwatch' && _raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
         commitMapPointAction(_hitPoint);
       }
     }
@@ -1967,9 +2016,10 @@ function updateHandsAndControllers(activeCam, dt) {
         continue;
       }
 
-      // Finger-gun gesture enabled ONLY in battle (NEVER during setup menu or confirm modal!)
+      // Finger-gun gesture ONLY for deployables or opt-in PT MOVE (Watch/Fire/Grenade use grab handle)
       const isDraggingThisHand = !!(activeGrab && activeGrab.source === `hand${i}`);
-      const allowGunInPhase = !confirmDialog.isOpen && phase === 'plan' && (pointToMoveEnabled || tool !== 'move');
+      const isDeployTool = tool === 'airstrike' || tool === 'robohound' || tool === 'electrobot';
+      const allowGunInPhase = !confirmDialog.isOpen && phase === 'plan' && ((pointToMoveEnabled && tool === 'move') || isDeployTool);
       const gun = (!isDraggingThisHand && allowGunInPhase) ? detectFingerGunPose(hand, i) : null;
 
       if (gun) {
@@ -2126,7 +2176,7 @@ function updateHandsAndControllers(activeCam, dt) {
           const qRay = (!pRay && phase === 'plan') ? planner.hitTestQuickActionRay(_raycaster) : null;
           if (qRay) quickHovered = qRay.id;
 
-          if (!activeGrab && phase === 'plan' && !pRay && !qRay) {
+          if (!activeGrab && phase === 'plan' && !pRay && !qRay && tool !== 'fire' && tool !== 'overwatch') {
             if (_raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
               anyMapPreviewed = true;
               previewTargetingAtWorldPoint(_hitPoint);
@@ -2137,8 +2187,10 @@ function updateHandsAndControllers(activeCam, dt) {
     }
   }
 
-  if (phase === 'plan' && !anyMapPreviewed && (!activeGrab || activeGrab.kind !== 'handle')) {
-    world.clearTargeting();
+  if (phase === 'plan' && !anyMapPreviewed && (!activeGrab || (activeGrab.kind !== 'handle' && activeGrab.kind !== 'aim_handle'))) {
+    if (!planner.isAimHandleVisible()) {
+      world.clearTargeting();
+    }
     world.drawPreview(null);
     world.setHoverTile(null);
   }
@@ -2151,7 +2203,7 @@ function updateHandsAndControllers(activeCam, dt) {
       _raycaster.ray.origin.setFromMatrixPosition(ctrl.matrixWorld);
       _raycaster.ray.direction.set(0, 0, -1).applyMatrix4(_tempMatrix);
 
-      if (activeGrab.kind === 'handle' || activeGrab.kind === 'setup_drag') {
+      if (activeGrab.kind === 'handle' || activeGrab.kind === 'aim_handle' || activeGrab.kind === 'setup_drag') {
         const plane = activeGrab.kind === 'setup_drag' ? setupMenu.getBoardPlane(0.04) : getTablePlane(0.115);
         if (_raycaster.ray.intersectPlane(plane, _hitPoint)) {
           applyGrabWorldPoint(_hitPoint);
@@ -2224,8 +2276,17 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
       return;
     }
 
+    if (planner.raycastAimHandle(_raycaster) && planner.beginAimPull(sim, viewerTeam, tool)) {
+      activeGrab = { kind: 'aim_handle', source: 'mouse', robotId: selectedId };
+      return;
+    }
+
     const rid = planner.raycastHandles(_raycaster);
     if (rid != null) {
+      if (tool !== 'move') {
+        planner.cancelAimPull();
+        tool = 'move';
+      }
       selectRobot(rid);
       if (planner.beginPull(rid, sim, viewerTeam)) {
         activeGrab = { kind: 'handle', source: 'mouse', robotId: rid };
@@ -2233,7 +2294,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
       }
     }
 
-    if (_raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
+    if (tool !== 'fire' && tool !== 'overwatch' && _raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
       commitMapPointAction(_hitPoint);
     }
   }
@@ -2272,9 +2333,11 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   palmHud.setHoverId(palmHit ? palmHit.id : null);
   const qHit = (!palmHit && phase === 'plan') ? planner.hitTestQuickActionRay(_raycaster) : null;
   planner.setQuickHoverId(qHit ? qHit.id : null);
-  renderer.domElement.style.cursor = (palmHit || qHit) ? 'pointer' : 'default';
+  const aimHover = (!palmHit && !qHit && phase === 'plan') ? planner.raycastAimHandle(_raycaster) : false;
+  const moveHover = (!palmHit && !qHit && !aimHover && phase === 'plan') ? planner.raycastHandles(_raycaster) != null : false;
+  renderer.domElement.style.cursor = (palmHit || qHit) ? 'pointer' : (aimHover || moveHover) ? 'grab' : 'default';
 
-  if (phase === 'plan' && !palmHit && !qHit) {
+  if (phase === 'plan' && !palmHit && !qHit && !aimHover && tool !== 'fire' && tool !== 'overwatch') {
     if (_raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
       previewTargetingAtWorldPoint(_hitPoint);
     }
