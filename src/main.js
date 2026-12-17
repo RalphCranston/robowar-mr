@@ -15,6 +15,7 @@ import { HandlePlanner } from './mr/handlePlanner.js';
 import { SetupMenu } from './mr/setupMenu.js';
 import { PalmHud } from './mr/palmHud.js';
 import { NetplayManager } from './mr/netplay.js';
+import { ExecuteConfirmDialog } from './mr/confirmDialog.js';
 
 // ============================================================================
 // Renderer, Scene, Environment & Desktop Orbit Camera
@@ -82,6 +83,7 @@ const world = new World(renderer.domElement, audio, {
 
 const planner = new HandlePlanner(arenaRoot, world);
 const palmHud = new PalmHud(scene);
+const confirmDialog = new ExecuteConfirmDialog(scene);
 
 // Unlock audio on first gesture
 let audioUnlocked = false;
@@ -362,6 +364,7 @@ function makeOpponentRoster(style, prefixIdx) {
 }
 
 function openSetupMenu(fromRemote = false) {
+  confirmDialog.close();
   if (!fromRemote && netplay.isConnected()) {
     netplay.send({ type: 'return_setup' });
   }
@@ -384,6 +387,7 @@ function openSetupMenu(fromRemote = false) {
 }
 
 function startNewMatch(reseed = true, customClasses = null) {
+  confirmDialog.close();
   const wasSetup = phase === 'setup';
   if (reseed) matchCfg.seed = Math.floor(Math.random() * 1e6);
   const chosen = (customClasses && customClasses.length) ? customClasses : setupMenu.roster;
@@ -478,6 +482,7 @@ function startNewNetMatch(reseed = true) {
 }
 
 function initNetMatchFromPayload(payload) {
+  confirmDialog.close();
   const wasSetup = phase === 'setup';
   Object.assign(matchCfg, payload.matchCfg || {});
   const tc0 = TEAM_COLORS[1];
@@ -558,6 +563,7 @@ function enterPlanningForTeam(teamIdx) {
 }
 
 function beginPlanning() {
+  confirmDialog.close();
   for (const r of sim.robots) r.orders = [];
   localTurnDeploys = [];
   netReadyNext.delete(sim.turn);
@@ -776,6 +782,7 @@ function runAIAndExecute() {
 }
 
 function startExecution(replay) {
+  confirmDialog.close();
   matchOverGroup.visible = false;
   phase = 'exec';
   isReplay = replay;
@@ -982,6 +989,38 @@ function handleSetupAction(hit) {
   return false;
 }
 
+function openExecuteConfirm() {
+  if (!sim || phase !== 'plan') return;
+  planner.cancelPull();
+  if (activeGrab?.kind === 'handle') {
+    activeGrab = null;
+    pullTelemetry = null;
+  }
+  const activeCam = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
+  const mine = sim.robots.filter(u => u.team === viewerTeam && u.alive && !u.autonomous);
+  const queued = mine.filter(u => u.orders.length > 0).length;
+  const hasNextHuman = sim.teams.some((t, idx) => idx > viewerTeam && t.control === 'human' && !t.eliminated);
+  const sub = queued === 0
+    ? 'NO ORDERS QUEUED YET'
+    : hasNextHuman
+      ? `${queued} / ${mine.length} ORDERED · NEXT PLAYER`
+      : `${queued} / ${mine.length} ROBOTS ORDERED`;
+  confirmDialog.open(activeCam, renderer.xr.isPresenting, sub, queued === 0);
+  audio.ui();
+}
+
+function handleConfirmExecute(id) {
+  if (!confirmDialog.canAcceptInput()) return;
+  confirmDialog.triggerPress(id);
+  confirmDialog.close();
+  if (id === 'confirm_exec_yes') {
+    advanceHumanOrExecute();
+  } else {
+    audio.ui();
+    hintText = 'BACK TO PLANNING';
+  }
+}
+
 function handleNextTurnAction() {
   if (phase === 'exec' && sim) {
     let guard = 0;
@@ -1099,7 +1138,7 @@ function handleHudButton(id) {
       if (phase === 'handoff') { audio.ui('ok'); enterPlanningForTeam(viewerTeam); }
       break;
     case 'execute':
-      if (phase === 'plan') advanceHumanOrExecute();
+      if (phase === 'plan') openExecuteConfirm();
       break;
 
     case 'airstrike':
@@ -1613,6 +1652,12 @@ function getTablePlane(yOffset = 0) {
 function tryStartPointInteraction(worldPoint, sourceId) {
   if (activeGrab) return true;
 
+  if (confirmDialog.isOpen) {
+    const cBtn = confirmDialog.hitTestPoint(worldPoint);
+    if (cBtn) handleConfirmExecute(cBtn);
+    return true;
+  }
+
   // 1. Step 3 Setup Tabletop Builder (pinch-drag 3D miniatures or pinch buttons/slots; two fists to move/scale)
   if (phase === 'setup') {
     if (setupMenu.beginDragAtPoint(worldPoint)) {
@@ -1720,6 +1765,17 @@ for (let i = 0; i < 2; i++) {
     _raycaster.ray.origin.setFromMatrixPosition(ctrl.matrixWorld);
     _raycaster.ray.direction.set(0, 0, -1).applyMatrix4(_tempMatrix);
 
+    if (confirmDialog.isOpen) {
+      const cRay = confirmDialog.hitTestRay(_raycaster);
+      if (cRay) {
+        handleConfirmExecute(cRay.id);
+        return;
+      }
+      const cPt = confirmDialog.hitTestPoint(_worldPos);
+      if (cPt) handleConfirmExecute(cPt);
+      return;
+    }
+
     if (phase === 'setup') {
       const sRay = setupMenu.hitTestRay(_raycaster);
       if (sRay) {
@@ -1801,6 +1857,7 @@ for (let i = 0; i < 2; i++) {
 function updateHandsAndControllers(activeCam, dt) {
   let palmHovered = null;
   let quickHovered = null;
+  let confirmHovered = null;
   let anyMapPreviewed = false;
 
   // 1. Check Two-Fist (hands with 0.22s hold gate) or Two-Grip (controllers) map move/rotate/resize
@@ -1910,9 +1967,9 @@ function updateHandsAndControllers(activeCam, dt) {
         continue;
       }
 
-      // Finger-gun gesture enabled ONLY in battle (NEVER during setup menu!)
+      // Finger-gun gesture enabled ONLY in battle (NEVER during setup menu or confirm modal!)
       const isDraggingThisHand = !!(activeGrab && activeGrab.source === `hand${i}`);
-      const allowGunInPhase = phase === 'plan' && (pointToMoveEnabled || tool !== 'move');
+      const allowGunInPhase = !confirmDialog.isOpen && phase === 'plan' && (pointToMoveEnabled || tool !== 'move');
       const gun = (!isDraggingThisHand && allowGunInPhase) ? detectFingerGunPose(hand, i) : null;
 
       if (gun) {
@@ -2018,11 +2075,16 @@ function updateHandsAndControllers(activeCam, dt) {
       dot.visible = true;
       dot.position.copy(mid);
 
-      const pHover = palmHud.hitTestPoint(mid);
-      if (pHover) palmHovered = pHover;
-      else if (phase === 'plan') {
-        const qHover = planner.hitTestQuickActionPoint(mid);
-        if (qHover) quickHovered = qHover;
+      if (confirmDialog.isOpen) {
+        const cHover = confirmDialog.hitTestPoint(mid);
+        if (cHover) confirmHovered = cHover;
+      } else {
+        const pHover = palmHud.hitTestPoint(mid);
+        if (pHover) palmHovered = pHover;
+        else if (phase === 'plan') {
+          const qHover = planner.hitTestQuickActionPoint(mid);
+          if (qHover) quickHovered = qHover;
+        }
       }
 
       if (!handPinching[i] && pinchDist < 0.028) {
@@ -2055,15 +2117,20 @@ function updateHandsAndControllers(activeCam, dt) {
         _raycaster.ray.origin.setFromMatrixPosition(controllers[i].matrixWorld);
         _raycaster.ray.direction.set(0, 0, -1).applyMatrix4(_tempMatrix);
 
-        const pRay = palmHud.hitTestRay(_raycaster);
-        if (pRay) palmHovered = pRay.id;
-        const qRay = (!pRay && phase === 'plan') ? planner.hitTestQuickActionRay(_raycaster) : null;
-        if (qRay) quickHovered = qRay.id;
+        if (confirmDialog.isOpen) {
+          const cRay = confirmDialog.hitTestRay(_raycaster);
+          if (cRay) confirmHovered = cRay.id;
+        } else {
+          const pRay = palmHud.hitTestRay(_raycaster);
+          if (pRay) palmHovered = pRay.id;
+          const qRay = (!pRay && phase === 'plan') ? planner.hitTestQuickActionRay(_raycaster) : null;
+          if (qRay) quickHovered = qRay.id;
 
-        if (!activeGrab && phase === 'plan' && !pRay && !qRay) {
-          if (_raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
-            anyMapPreviewed = true;
-            previewTargetingAtWorldPoint(_hitPoint);
+          if (!activeGrab && phase === 'plan' && !pRay && !qRay) {
+            if (_raycaster.ray.intersectPlane(getTablePlane(0.004), _hitPoint)) {
+              anyMapPreviewed = true;
+              previewTargetingAtWorldPoint(_hitPoint);
+            }
           }
         }
       }
@@ -2096,6 +2163,15 @@ function updateHandsAndControllers(activeCam, dt) {
     }
   }
 
+  // Check physical fingertip push on 'Ready to execute?' YES/NO buttons
+  if (confirmDialog.isOpen) {
+    if (confirmHovered) confirmDialog.setHoverId(confirmHovered);
+    const pushedConfirm = confirmDialog.checkFingerPush(hands);
+    if (pushedConfirm) handleConfirmExecute(pushedConfirm);
+  } else {
+    confirmDialog.setHoverId(null);
+  }
+
   // Update Pop-Up HUD & Handle Quick-Action hover state
   palmHud.setHoverId(palmHovered);
   planner.setQuickHoverId(quickHovered);
@@ -2114,6 +2190,12 @@ function setRayFromMouse(e) {
 renderer.domElement.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || renderer.xr.isPresenting) return;
   setRayFromMouse(e);
+
+  if (confirmDialog.isOpen) {
+    const cHit = confirmDialog.hitTestRay(_raycaster);
+    if (cHit) handleConfirmExecute(cHit.id);
+    return;
+  }
 
   if (phase === 'setup') {
     const sHit = setupMenu.hitTestRay(_raycaster);
@@ -2169,6 +2251,13 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     return;
   }
 
+  if (confirmDialog.isOpen) {
+    const cHit = confirmDialog.hitTestRay(_raycaster);
+    confirmDialog.setHoverId(cHit ? cHit.id : null);
+    renderer.domElement.style.cursor = cHit ? 'pointer' : 'default';
+    return;
+  }
+
   if (phase === 'setup') {
     const sHit = setupMenu.hitTestRay(_raycaster);
     setupMenu.hoverBtnId = sHit?.kind === 'button' ? sHit.id : null;
@@ -2203,6 +2292,10 @@ window.addEventListener('pointerup', (e) => {
 
 window.addEventListener('keydown', (e) => {
   if (renderer.xr.isPresenting) return;
+  if (confirmDialog.isOpen) {
+    if (e.code === 'Escape') handleConfirmExecute('confirm_exec_no');
+    return;
+  }
   if (e.code === 'KeyM') handleHudButton('move');
   else if (e.code === 'KeyF') handleHudButton('fire');
   else if (e.code === 'KeyC') handleHudButton('stance');
@@ -2421,6 +2514,7 @@ renderer.setAnimationLoop(() => {
   }
   palmHud.stepAnimations(dt);
   planner.stepAnimations(dt);
+  confirmDialog.stepAnimations(dt);
   palmHud.updateState({
     phase,
     sim,
