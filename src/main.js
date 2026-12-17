@@ -2563,7 +2563,7 @@ btnEnter.addEventListener('click', async () => {
   try {
     const session = await navigator.xr.requestSession('immersive-ar', {
       requiredFeatures: ['local-floor'],
-      optionalFeatures: ['hand-tracking', 'plane-detection'],
+      optionalFeatures: ['hand-tracking'],
     });
     currentSession = session;
     session.addEventListener('end', () => {
@@ -2572,6 +2572,14 @@ btnEnter.addEventListener('click', async () => {
       document.getElementById('overlay').style.display = 'flex';
       btnEnter.textContent = 'Enter Mixed Reality';
     });
+
+    try {
+      if (session.supportedFrameRates && session.updateTargetFrameRate) {
+        if (session.supportedFrameRates.includes(72)) {
+          await session.updateTargetFrameRate(72);
+        }
+      }
+    } catch {}
 
     try { renderer.xr.setFramebufferScaleFactor(0.80); } catch {}
     await renderer.xr.setSession(session);
@@ -2595,6 +2603,7 @@ Promise.all([preloadRobotModels(), preloadPropModels()]).then(() => {
 const clock = new THREE.Clock();
 let perfAccum = 0;
 let perfFrames = 0;
+let perfJsAccum = 0;
 let perfText = '';
 
 window.addEventListener('resize', () => {
@@ -2604,25 +2613,22 @@ window.addEventListener('resize', () => {
 });
 
 renderer.setAnimationLoop(() => {
+  const frameT0 = performance.now();
   const rawDt = clock.getDelta();
   const dt = Math.min(rawDt, 0.05);
   const elapsed = clock.elapsedTime;
 
   perfAccum += rawDt;
   perfFrames++;
-  if (perfAccum >= 0.5) {
+  if (perfAccum >= 1.0) {
     const fps = Math.round(perfFrames / perfAccum);
+    const jsMs = (perfJsAccum / Math.max(1, perfFrames)).toFixed(1);
     const dc = renderer.info.render.calls;
-    let fovStr = '';
-    if (renderer.xr.isPresenting) {
-      try {
-        const f = renderer.xr.getFoveation();
-        fovStr = f != null ? ` · FOV ${f.toFixed(1)}` : '';
-      } catch {}
-    }
-    perfText = `${fps} FPS · ${dc} DC${fovStr}`;
+    const kTris = (renderer.info.render.triangles / 1000).toFixed(1);
+    perfText = `${fps} FPS · ${jsMs}ms · ${dc} DC · ${kTris}kΔ`;
     perfAccum = 0;
     perfFrames = 0;
+    perfJsAccum = 0;
   }
 
   if (renderer.xr.isPresenting) {
@@ -2659,7 +2665,7 @@ renderer.setAnimationLoop(() => {
     setupMenu.animate(dt, elapsed);
   } else if (sim) {
     if (phase === 'plan') {
-      planner.syncHandles(sim, viewerTeam, selectedId, activeGrab?.robotId ?? null, elapsed, activeCam, tool);
+      planner.syncHandles(sim, viewerTeam, selectedId, activeGrab?.robotId ?? null, elapsed, activeCam, tool, perfText);
       if (planSyncDirty) {
         world.syncAll(0, world.visibleSet, viewerTeam);
         planSyncDirty = false;
@@ -2711,4 +2717,5 @@ renderer.setAnimationLoop(() => {
   });
 
   renderer.render(scene, camera);
+  perfJsAccum += performance.now() - frameT0;
 });

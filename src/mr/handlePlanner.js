@@ -87,13 +87,13 @@ function paintButton(ctx, bx, by, bw, bh, btn, isHovered, isPressed) {
 }
 
 const MAIN_BUTTON_DEFS = [
-  { id: 'fire', bx: 14, by: 118, bw: 172, bh: 84, label: 'FIRE', sub: 'TARGET', accent: '#ff7043' },
-  { id: 'stance', bx: 198, by: 118, bw: 172, bh: 84, label: 'CROUCH', sub: 'STANCE', accent: '#ffa726' },
-  { id: 'shield', bx: 14, by: 212, bw: 172, bh: 84, label: 'WAIT', sub: '+2.0s', accent: '#42a5f5' },
-  { id: 'watch', bx: 198, by: 212, bw: 172, bh: 84, label: 'WATCH', sub: 'GUARD', accent: '#ba68c8' },
-  { id: 'undo', bx: 14, by: 306, bw: 172, bh: 84, label: 'UNDO', sub: 'LAST', accent: '#ffb300' },
-  { id: 'clear', bx: 198, by: 306, bw: 172, bh: 84, label: 'CLEAR', sub: 'ALL', accent: '#ef5350' },
-  { id: 'execute', bx: 14, by: 400, bw: 356, bh: 82, label: 'EXECUTE ▸', sub: 'RUN TURN', accent: '#28d17c' },
+  { id: 'fire', bx: 14, by: 114, bw: 172, bh: 82, label: 'FIRE', sub: 'TARGET', accent: '#ff7043' },
+  { id: 'stance', bx: 198, by: 114, bw: 172, bh: 82, label: 'CROUCH', sub: 'STANCE', accent: '#ffa726' },
+  { id: 'shield', bx: 14, by: 204, bw: 172, bh: 82, label: 'WAIT', sub: '+2.0s', accent: '#42a5f5' },
+  { id: 'watch', bx: 198, by: 204, bw: 172, bh: 82, label: 'WATCH', sub: 'GUARD', accent: '#ba68c8' },
+  { id: 'undo', bx: 14, by: 294, bw: 172, bh: 82, label: 'UNDO', sub: 'LAST', accent: '#ffb300' },
+  { id: 'clear', bx: 198, by: 294, bw: 172, bh: 82, label: 'CLEAR', sub: 'ALL', accent: '#ef5350' },
+  { id: 'execute', bx: 14, by: 384, bw: 356, bh: 80, label: 'EXECUTE ▸', sub: 'RUN TURN', accent: '#28d17c' },
 ];
 
 const HANDLE_HEIGHT = 0.115; // 11.5cm above tabletop (cleanly clears miniature houses/trees)
@@ -183,6 +183,7 @@ export class HandlePlanner {
     this._lastVisCareIds = null;
     this._lastCareCounts = null;
     this._lastCareTool = null;
+    this._lastPerfText = '';
 
     this._buildQuickActions();
   }
@@ -417,6 +418,14 @@ export class HandlePlanner {
         this.quickPressId === r.id
       );
     }
+
+    if (this._lastPerfText) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '700 13px Inter, monospace';
+      ctx.fillStyle = '#64b5f6';
+      ctx.fillText(this._lastPerfText, W * 0.5, 479);
+    }
   }
 
   _paintQuickCare(visIds, counts, tool) {
@@ -501,7 +510,7 @@ export class HandlePlanner {
     const tl = this._lastTl;
     const bSig = `${this._lastSelBot.id}|${bs.tool}|${bs.canAct}|${bs.hasOrders}|${bs.stanceLabel}|${bs.execSub}`;
     const tSig = `${this._lastSelBot.id}|${Math.ceil(this._lastSelBot.hp)}|${this._lastTurnTime}|${tl.total.toFixed(2)}|${(this._lastSelBot.orders || []).map(o => o.type).join(',')}`;
-    this.lastQuickMainSig = `${bSig}|${tSig}|${this.quickHoverId}|${this.quickPressId}`;
+    this.lastQuickMainSig = `${bSig}|${tSig}|${this.quickHoverId}|${this.quickPressId}|${this._lastPerfText || ''}`;
   }
 
   _repaintCare() {
@@ -819,7 +828,8 @@ export class HandlePlanner {
     return g;
   }
 
-  syncHandles(sim, viewerTeam, selectedId, activeGrabRobotId = null, time = 0, activeCam = null, tool = 'move') {
+  syncHandles(sim, viewerTeam, selectedId, activeGrabRobotId = null, time = 0, activeCam = null, tool = 'move', perfText = '') {
+    this._lastPerfText = perfText;
     if (!sim || !this.group.visible) {
       this.quickGroup.visible = false;
       return;
@@ -954,7 +964,7 @@ export class HandlePlanner {
 
       const btnSig = `${selBot.id}|${tool}|${canAct}|${hasOrders}|${stanceLabel}|${hasNextHuman}|${queuedOrders}`;
       const tlSig = `${selBot.id}|${Math.ceil(selBot.hp)}|${sim.turnTime}|${tl.total.toFixed(2)}|${(selBot.orders || []).map(o => o.type).join(',')}`;
-      const mainSig = `${btnSig}|${tlSig}|${this.quickHoverId}|${this.quickPressId}`;
+      const mainSig = `${btnSig}|${tlSig}|${this.quickHoverId}|${this.quickPressId}|${perfText}`;
 
       this._lastSelBot = selBot;
       this._lastTl = tl;
@@ -992,7 +1002,7 @@ export class HandlePlanner {
         this.lastQuickCareSig = '';
       }
 
-      this.arenaRoot.updateMatrixWorld();
+      this.arenaRoot.updateWorldMatrix(true, false);
       this.arenaRoot.localToWorld(_qTmpPos.copy(selHandle.headGroup.position));
 
       const cam = activeCam?.cameras?.[0] || activeCam;
@@ -1359,6 +1369,9 @@ export class HandlePlanner {
         tool,
         isDeploy: true,
         isGrenade: false,
+        _lastPreviewAt: 0,
+        _lastPreviewKey: '',
+        _lastPreviewAng: null,
       };
       return true;
     }
@@ -1377,6 +1390,9 @@ export class HandlePlanner {
       fromSt: tl.final,
       w,
       remTime,
+      _lastPreviewAt: 0,
+      _lastPreviewKey: '',
+      _lastPreviewAng: null,
     };
     return true;
   }
@@ -1384,6 +1400,8 @@ export class HandlePlanner {
   updateAimPull(worldPoint, sim) {
     const pull = this.activeAimPull;
     if (!pull || !this.aimState || !sim) return null;
+
+    const now = performance.now();
 
     _tmpV1.copy(worldPoint);
     this.arenaRoot.worldToLocal(_tmpV1);
@@ -1405,10 +1423,17 @@ export class HandlePlanner {
       this.aimState.valid = res.valid;
       this.aimState.clamped = res.clamped;
       clamped = res.clamped;
-      if (pull.tool === 'airstrike') {
-        this.world.drawAirStrikePreview(res.x, res.y, AIRSTRIKE_RADIUS);
-      } else {
-        this.world.drawDeployPreview(pull.tool, res.tx, res.ty, res.valid);
+      const key = pull.tool === 'airstrike'
+        ? `${Math.round(res.x * 5)},${Math.round(res.y * 5)}`
+        : `${res.tx},${res.ty}`;
+      if (key !== pull._lastPreviewKey && now - (pull._lastPreviewAt || 0) >= 33) {
+        pull._lastPreviewKey = key;
+        pull._lastPreviewAt = now;
+        if (pull.tool === 'airstrike') {
+          this.world.drawAirStrikePreview(res.x, res.y, AIRSTRIKE_RADIUS);
+        } else {
+          this.world.drawDeployPreview(pull.tool, res.tx, res.ty, res.valid);
+        }
       }
     } else {
       const r = sim.entity(pull.robotId);
@@ -1424,7 +1449,12 @@ export class HandlePlanner {
         this.aimState.clamped = res.clamped;
         clamped = res.clamped;
         this.aimState.angle = Math.atan2(res.y - st.y, res.x - st.x);
-        this.world.drawTargetingPreview(r, st, res.x, res.y, null, 'fire');
+        const key = `${Math.round(res.x * 8)},${Math.round(res.y * 8)}`;
+        if (key !== pull._lastPreviewKey && now - (pull._lastPreviewAt || 0) >= 33) {
+          pull._lastPreviewKey = key;
+          pull._lastPreviewAt = now;
+          this.world.drawTargetingPreview(r, st, res.x, res.y, null, 'fire');
+        }
       } else {
         const dx = simPt.x - st.x;
         const dy = simPt.y - st.y;
@@ -1436,7 +1466,11 @@ export class HandlePlanner {
         this.aimState.tx = tip.x;
         this.aimState.ty = tip.y;
         this.aimState.clamped = false;
-        this.world.drawTargetingPreview(r, st, tip.x, tip.y, null, pull.tool);
+        if (Math.abs(this.aimState.angle - (pull._lastPreviewAng ?? 999)) >= 0.018 && now - (pull._lastPreviewAt || 0) >= 33) {
+          pull._lastPreviewAng = this.aimState.angle;
+          pull._lastPreviewAt = now;
+          this.world.drawTargetingPreview(r, st, tip.x, tip.y, null, pull.tool);
+        }
       }
 
       const estOrder = pull.tool === 'overwatch'

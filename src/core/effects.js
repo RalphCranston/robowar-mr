@@ -54,6 +54,7 @@ class ParticlePool {
   constructor(scene, texture, blending, max = 3000) {
     this.max = max; this.n = 0;
     this.p = [];
+    this._prevCount = 0;
     const g = new THREE.BufferGeometry();
     this.pos = new Float32Array(max * 3); this.col = new Float32Array(max * 4); this.size = new Float32Array(max);
     g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
@@ -70,16 +71,16 @@ class ParticlePool {
     this.points = new THREE.Points(g, m);
     this.points.frustumCulled = false;
     this.points.renderOrder = blending === THREE.AdditiveBlending ? 3 : 2;
+    this.points.visible = false;
     scene.add(this.points);
   }
   add(o) { if (this.p.length < this.max) this.p.push(o); }
   clear() {
     this.p.length = 0;
+    this._prevCount = 0;
+    this.points.visible = false;
     const g = this.points.geometry;
     g.setDrawRange(0, 0);
-    g.attributes.position.needsUpdate = true;
-    g.attributes.color.needsUpdate = true;
-    g.attributes.size.needsUpdate = true;
   }
   update(dt) {
     const P = this.p; let w = 0;
@@ -95,20 +96,35 @@ class ParticlePool {
       P[w++] = q;
     }
     P.length = w;
-    for (let i = 0; i < w; i++) {
-      const q = P[i], t = q.age / q.life;
-      this.pos[i * 3] = q.x; this.pos[i * 3 + 1] = q.z; this.pos[i * 3 + 2] = q.y;
-      const c0 = q.c0, c1 = q.c1 || q.c0;
-      this.col[i * 4] = c0[0] + (c1[0] - c0[0]) * t;
-      this.col[i * 4 + 1] = c0[1] + (c1[1] - c0[1]) * t;
-      this.col[i * 4 + 2] = c0[2] + (c1[2] - c0[2]) * t;
-      const fadeIn = q.fadeIn ? Math.min(1, q.age / q.fadeIn) : 1;
-      this.col[i * 4 + 3] = (q.a ?? 1) * fadeIn * (1 - t) ** (q.fade ?? 1);
-      this.size[i] = q.s0 + ((q.s1 ?? q.s0) - q.s0) * t;
-    }
+    if (w === 0 && this._prevCount === 0) return;
+    this._prevCount = w;
+    this.points.visible = w > 0;
     const g = this.points.geometry;
     g.setDrawRange(0, w);
-    g.attributes.position.needsUpdate = true; g.attributes.color.needsUpdate = true; g.attributes.size.needsUpdate = true;
+    if (w > 0) {
+      for (let i = 0; i < w; i++) {
+        const q = P[i], t = q.age / q.life;
+        this.pos[i * 3] = q.x; this.pos[i * 3 + 1] = q.z; this.pos[i * 3 + 2] = q.y;
+        const c0 = q.c0, c1 = q.c1 || q.c0;
+        this.col[i * 4] = c0[0] + (c1[0] - c0[0]) * t;
+        this.col[i * 4 + 1] = c0[1] + (c1[1] - c0[1]) * t;
+        this.col[i * 4 + 2] = c0[2] + (c1[2] - c0[2]) * t;
+        const fadeIn = q.fadeIn ? Math.min(1, q.age / q.fadeIn) : 1;
+        this.col[i * 4 + 3] = (q.a ?? 1) * fadeIn * (1 - t) ** (q.fade ?? 1);
+        this.size[i] = q.s0 + ((q.s1 ?? q.s0) - q.s0) * t;
+      }
+      if (typeof g.attributes.position.clearUpdateRanges === 'function') {
+        g.attributes.position.clearUpdateRanges();
+        g.attributes.position.addUpdateRange(0, w * 3);
+        g.attributes.color.clearUpdateRanges();
+        g.attributes.color.addUpdateRange(0, w * 4);
+        g.attributes.size.clearUpdateRanges();
+        g.attributes.size.addUpdateRange(0, w * 1);
+      }
+      g.attributes.position.needsUpdate = true;
+      g.attributes.color.needsUpdate = true;
+      g.attributes.size.needsUpdate = true;
+    }
   }
 }
 

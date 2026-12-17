@@ -194,9 +194,10 @@ function lavaTexture(repeatX = 7, repeatY = 7) {
   return _lavaTex;
 }
 
-function createThemeGroundTexture(map) {
+function createThemeGroundTexture(map, mrMode = false) {
   const W = map.w, H = map.h;
-  const S = W > 44 ? 1280 : 2048;
+  let S = W > 44 ? 1280 : 2048;
+  if (mrMode && S > 1024) S = 1024;
   const pp = S / W; // ~22.9 px/tile on 56x56, 51.2 px/tile on 40x40
   const theme = map.theme || 'suburbs';
   const c = document.createElement('canvas');
@@ -674,7 +675,7 @@ function createThemeGroundTexture(map) {
 
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
+  t.anisotropy = mrMode ? 2 : 8;
   t._canvas = c;
   t._ctx = g;
   t._pp = pp;
@@ -2345,19 +2346,23 @@ export class World {
       this.buildThemeExterior(W, H, theme, map.seed || 1);
     }
 
-    // 2. High-Resolution Theme Ground Floor (uses alphaTest: 0.5 in opaque pass so it never occludes transparent planning indicators)
-    const groundTex = createThemeGroundTexture(map);
+    // 2. High-Resolution Theme Ground Floor (uses alphaTest: 0.5 in opaque pass only when floor cutouts are needed)
+    const groundTex = createThemeGroundTexture(map, this.mrMode);
     this.groundTex = groundTex;
     this.groundCanvas = groundTex._canvas;
     this.groundCtx = groundTex._ctx;
     this.groundPp = groundTex._pp;
+    const needsFloorCutout = (theme === 'oilrig' || theme === 'japan' || sim.mode === 'storm');
     const floorMat = this.mrMode
-      ? new THREE.MeshLambertMaterial({ map: groundTex, alphaTest: 0.5 })
+      ? new THREE.MeshLambertMaterial({
+          map: groundTex,
+          ...(needsFloorCutout ? { alphaTest: 0.5 } : {}),
+        })
       : new THREE.MeshStandardMaterial({
           map: groundTex,
           roughness: theme === 'oilrig' ? 0.58 : (theme === 'office' ? 0.82 : 0.88),
           metalness: theme === 'oilrig' ? 0.42 : (theme === 'office' ? 0.08 : 0.04),
-          alphaTest: 0.5,
+          ...(needsFloorCutout ? { alphaTest: 0.5 } : {}),
         });
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(W, H),
@@ -2399,20 +2404,41 @@ export class World {
       const gt = map.getGround(gx, gy);
       return gt === GROUND.OCEAN_HOLE || (theme === 'japan' && gt === GROUND.WATER);
     };
+    const tileValid = (tx, ty) => tx >= 1 && tx < W - 1 && ty >= 1 && ty < H - 1 && !isVoidGrid(tx, ty);
     const gp = [];
-    for (let y = 1; y < H - 1; y++) {
+
+    // Horizontal grid lines: y from 1 to H - 1
+    for (let y = 1; y <= H - 1; y++) {
+      let runStart = -1;
       for (let x = 1; x < W - 1; x++) {
-        if (isVoidGrid(x, y)) continue;
-        gp.push(x, 0.016, y, x + 1, 0.016, y);
-        gp.push(x, 0.016, y, x, 0.016, y + 1);
-        if (x === W - 2 || isVoidGrid(x + 1, y)) {
-          gp.push(x + 1, 0.016, y, x + 1, 0.016, y + 1);
-        }
-        if (y === H - 2 || isVoidGrid(x, y + 1)) {
-          gp.push(x, 0.016, y + 1, x + 1, 0.016, y + 1);
+        if (tileValid(x, y) || tileValid(x, y - 1)) {
+          if (runStart === -1) runStart = x;
+        } else if (runStart !== -1) {
+          gp.push(runStart, 0.016, y, x, 0.016, y);
+          runStart = -1;
         }
       }
+      if (runStart !== -1) {
+        gp.push(runStart, 0.016, y, W - 1, 0.016, y);
+      }
     }
+
+    // Vertical grid lines: x from 1 to W - 1
+    for (let x = 1; x <= W - 1; x++) {
+      let runStart = -1;
+      for (let y = 1; y < H - 1; y++) {
+        if (tileValid(x, y) || tileValid(x - 1, y)) {
+          if (runStart === -1) runStart = y;
+        } else if (runStart !== -1) {
+          gp.push(x, 0.016, runStart, x, 0.016, y);
+          runStart = -1;
+        }
+      }
+      if (runStart !== -1) {
+        gp.push(x, 0.016, runStart, x, 0.016, H - 1);
+      }
+    }
+
     const gg = new THREE.BufferGeometry();
     gg.setAttribute('position', new THREE.Float32BufferAttribute(gp, 3));
     this.grid = new THREE.LineSegments(
@@ -5578,6 +5604,7 @@ export class World {
   }
 
   drawPreview(pointsOrSplit, color = 0xffe600, ok = true) {
+    if (!pointsOrSplit && !this.preview) return;
     this.clearPreview();
     if (!pointsOrSplit) return;
     if (Array.isArray(pointsOrSplit)) {
