@@ -2573,14 +2573,6 @@ btnEnter.addEventListener('click', async () => {
       btnEnter.textContent = 'Enter Mixed Reality';
     });
 
-    try {
-      if (session.supportedFrameRates && session.updateTargetFrameRate) {
-        if (session.supportedFrameRates.includes(72)) {
-          await session.updateTargetFrameRate(72);
-        }
-      }
-    } catch {}
-
     try { renderer.xr.setFramebufferScaleFactor(0.80); } catch {}
     await renderer.xr.setSession(session);
     try { renderer.xr.setFoveation(1.0); } catch {}
