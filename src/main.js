@@ -1625,6 +1625,7 @@ const hands = [];
 const pinchVisuals = [];
 const gunVisuals = [];
 const handPinching = [false, false];
+const handGrabHistory = [[], []];
 const handFist = [false, false];
 const handGunActive = [false, false];
 const handGunCocked = [false, false];
@@ -2254,8 +2255,13 @@ function updateHandsAndControllers(activeCam, dt) {
         }
       }
 
+      const pinchNow = performance.now();
+      const hist = handGrabHistory[i];
+
       if (!handPinching[i] && pinchDist < 0.028) {
         handPinching[i] = true;
+        hist.length = 0;
+        hist.push({ t: pinchNow, x: mid.x, y: mid.y, z: mid.z });
         dot.material.color.setHex(0xffb74d);
         dot.scale.setScalar(1.35);
         tryStartPointInteraction(mid, `hand${i}`);
@@ -2263,11 +2269,34 @@ function updateHandsAndControllers(activeCam, dt) {
         handPinching[i] = false;
         dot.material.color.setHex(0x62f2ff);
         dot.scale.setScalar(1.0);
+        if (
+          activeGrab &&
+          activeGrab.source === `hand${i}` &&
+          (activeGrab.kind === 'handle' || activeGrab.kind === 'aim_handle') &&
+          hist.length > 0
+        ) {
+          const cutoff = pinchNow - 115;
+          let stable = hist[0];
+          for (let hi = hist.length - 1; hi >= 0; hi--) {
+            if (hist[hi].t <= cutoff) {
+              stable = hist[hi];
+              break;
+            }
+          }
+          _worldTarget.set(stable.x, stable.y, stable.z);
+          applyGrabWorldPoint(_worldTarget);
+        }
         finishActiveGrab(`hand${i}`, mid);
+        hist.length = 0;
       }
 
-      if (activeGrab && activeGrab.source === `hand${i}`) {
-        applyGrabWorldPoint(mid);
+      if (handPinching[i] && activeGrab && activeGrab.source === `hand${i}`) {
+        // Pre-release freeze: once fingers start opening past 0.032, hold handle steady so release never drifts
+        if (pinchDist <= 0.032) {
+          hist.push({ t: pinchNow, x: mid.x, y: mid.y, z: mid.z });
+          while (hist.length > 1 && pinchNow - hist[0].t > 260) hist.shift();
+          applyGrabWorldPoint(mid);
+        }
       }
     } else {
       dot.visible = false;

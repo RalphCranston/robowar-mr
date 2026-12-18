@@ -850,7 +850,7 @@ export const MUSIC_TRACKS = {
   suburbs: './audio/Rust_Belt_Suburb.mp3',
   japan: './audio/Sakura_Valley.mp3',
   oilrig: './audio/Deepwater_Rig.mp3',
-  office: './audio/Office_Floor.mp3',
+  office: './audio/Office_Floor.mp3?v=2',
 };
 
 export class MusicPlayer {

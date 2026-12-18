@@ -1672,15 +1672,26 @@ export class HandlePlanner {
       h.stem.visible = false;
     }
 
-    // Convert worldPoint to clamped interior sim tile, snapping onto nearest walkable tile if aimed at wall/cover
+    // Convert worldPoint to clamped interior sim tile with sticky tile hysteresis (0.18-tile detent)
     const simPt = this.world.worldPointToSim(worldPoint);
     const W = sim.map.w, H = sim.map.h;
-    const rawGx = THREE.MathUtils.clamp(simPt.tx, 1, W - 2);
-    const rawGy = THREE.MathUtils.clamp(simPt.ty, 1, H - 2);
     const canCrossWater = r.cls === 'scout';
-    const snapped = this._findNearestWalkable(sim, rawGx, rawGy, canCrossWater, simPt.x, simPt.y);
-    const gx = snapped ? snapped.tx : rawGx;
-    const gy = snapped ? snapped.ty : rawGy;
+    let gx, gy;
+    if (
+      pull.lastGx != null &&
+      pull.lastGy != null &&
+      Math.abs(simPt.x - (pull.lastGx + 0.5)) < 0.68 &&
+      Math.abs(simPt.y - (pull.lastGy + 0.5)) < 0.68
+    ) {
+      gx = pull.lastGx;
+      gy = pull.lastGy;
+    } else {
+      const rawGx = THREE.MathUtils.clamp(simPt.tx, 1, W - 2);
+      const rawGy = THREE.MathUtils.clamp(simPt.ty, 1, H - 2);
+      const snapped = this._findNearestWalkable(sim, rawGx, rawGy, canCrossWater, simPt.x, simPt.y);
+      gx = snapped ? snapped.tx : rawGx;
+      gy = snapped ? snapped.ty : rawGy;
+    }
 
     // Only recompute A* when resolved tile changes
     if (gx !== pull.lastGx || gy !== pull.lastGy) {

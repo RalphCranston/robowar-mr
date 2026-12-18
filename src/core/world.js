@@ -4921,7 +4921,7 @@ export class World {
       const c0 = [mx - ux * hl - nx * hw, y, my - uy * hl - ny * hw];
       const c1 = [mx + ux * hl - nx * hw, y, my + uy * hl - ny * hw];
       const c2 = [mx + ux * hl + nx * hw, y, my + uy * hl + ny * hw];
-      const c3 = [mx - ux * hl + nx * hw, y, my - uy * hl - ny * hw];
+      const c3 = [mx - ux * hl + nx * hw, y, my - uy * hl + ny * hw];
 
       pushQuad(c0, c1, c2, c3, cBorder.r, cBorder.g, cBorder.b);
     }
@@ -4939,12 +4939,12 @@ export class World {
 
       const hl = (len + width * 0.35) * 0.5;
       const hw = width * 0.5;
-      const yCore = y + 0.002;
+      const yCore = y + 0.006;
 
       const c0 = [mx - ux * hl - nx * hw, yCore, my - uy * hl - ny * hw];
       const c1 = [mx + ux * hl - nx * hw, yCore, my + uy * hl - ny * hw];
       const c2 = [mx + ux * hl + nx * hw, yCore, my + uy * hl + ny * hw];
-      const c3 = [mx - ux * hl + nx * hw, yCore, my - uy * hl - ny * hw];
+      const c3 = [mx - ux * hl + nx * hw, yCore, my - uy * hl + ny * hw];
 
       pushQuad(c0, c1, c2, c3, cCore.r, cCore.g, cCore.b);
     }
@@ -4961,7 +4961,7 @@ export class World {
         const nx = -uy, ny = ux;
         const cx = x0 + dx * 0.55, cy = y0 + dy * 0.55;
         const r = width * 0.36;
-        const yChev = y + 0.004;
+        const yChev = y + 0.012;
 
         const t0 = [cx + ux * r, yChev, cy + uy * r];
         const t1 = [cx - ux * (r * 0.5) + nx * (r * 0.866), yChev, cy - uy * (r * 0.5) + ny * (r * 0.866)];
